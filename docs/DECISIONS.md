@@ -494,3 +494,55 @@ stop closure of "что" and duplicated the word on both sides).
 - Cost is one extra window decode per commit: +9.6% RTF interleaved on 75-90 s
   clips (0.0765 -> 0.0838), still below the pre-Decision-30 0.104.
 - Artifacts: `docs/benchmarks/2026-09-19-streaming-manifest-longform10-{hard,silence}-cut.json`.
+
+## Decision 32: Optional Chunk Batching Preserves Real Prompts and Masks Tensor Padding
+
+**Choice:** Add opt-in `chunk_batch_size` (default `1`) for offline chunk
+decoding. Keep stable length grouping, but compute each chunk's mel features
+from its original audio, pad only the mel tensor's time axis so rows can be
+stacked, and pass the real `feature_lens`. Build one prompt per chunk from the
+real audio-token count returned by the encoder; right-pad prompt token rows only
+for batching. `prefill` selects each row's last real prompt position, decode
+positions start at each row's real prompt length, and decode steps use an
+additive mask that excludes padded prompt positions. Each row keeps its own
+budget, EOS, and repetition stop; original chunk order, alignment on original
+chunks, and the serial path at batch size 1 are unchanged. Batch sizes above 1
+reject `draft_model`, streaming, and microphone input.
+
+**Alternatives (rejected):**
+- Pad shorter audio waveforms with silence and give the batch one equal prompt
+  length. This was the first implementation. It changes the audio each row
+  sees: on the tested Japanese fine-tune, normalized per-chunk differences at
+  batch 2/4/8 were 9/13/18 of 31 chunks. Rejected by the quality gate.
+- Batch cross-file or stream/mic requests. Out of scope for this offline
+  optimization and would change server and progress contracts.
+- Let each row stop on a different schedule and shrink the active batch. It
+  could save decode work after early EOS, but it complicates the KV-cache and
+  mask contract; not needed for the correctness patch.
+
+**Rationale:**
+- The original chunk boundaries, durations, budgets, and forced alignment
+  inputs stay authoritative. Tensor padding is the only concession to batch
+  shape.
+- An equal-length probe (ten 20-second chunks, batch 2, no padding) matched
+  serial exactly. Moving from padded audio to real prompts reduced Japanese
+  normalized diffs from 9/13/18 to 2/3/2 while making Chinese batch 2/4/8
+  exactly equal to serial on all 32 chunks.
+- On the Chinese 10-minute sample, batch 4 was 2.192x faster for ASR only and
+  1.883x faster through forced alignment, with identical chunk text, 2,797
+  identical segments, and zero start delta. Peak MLX memory rose from 2,857 to
+  3,321 MB (ASR only) and 4,658 to 5,084 MB (with alignment).
+- Batch floating-point reductions can still change borderline greedy tokens.
+  The Japanese fine-tune still had 3/31 normalized differences at batch 4 and
+  did not pass the strict gate. Batch output is not byte-identical by contract;
+  validate on the target model and language before enabling it.
+- Batch size 1 remains the default and keeps the existing serial loop. The
+  batch path is offline only and does not add dependencies or touch streaming,
+  speculative decoding, the server, alignment, diarization, or chunking rules.
+
+**Evidence:** `docs/benchmarks/2027-01-01-chunk-batching.md`;
+`tests/test_generate.py` (per-row stops, prompt lengths, masks, MRoPE
+positions), `tests/test_model.py::TestBatchedDecoder` (padded prefill and
+multi-step parity), `tests/test_transcribe.py` (grouping, order, progress,
+alignment, and cleanup), CLI/Session forwarding tests. Quality gate: 762 passed,
+3 skipped; ruff and mypy passed.

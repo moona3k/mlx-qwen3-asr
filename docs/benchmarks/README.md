@@ -18,6 +18,10 @@ Suggested naming:
 
 ## Recorded Results
 
+Optional offline chunk batching (2027-01-01):
+
+- `docs/benchmarks/2027-01-01-chunk-batching.md` (aggregated latency, memory, and quality; Chinese and Japanese samples)
+
 Tokenizer cache optimization benchmark (2026-02-14):
 
 - Machine: Apple M4 Pro, macOS 26.2

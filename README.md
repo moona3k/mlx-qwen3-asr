@@ -20,6 +20,7 @@ This project rewrites every layer for MLX so the same model runs natively on M1/
 - **Whisper-compatible mel frontend** — native log-mel spectrogram computation with cached filterbank and Hann window
 - **Both model sizes** — 0.6B (fast, default) and 1.7B (higher accuracy)
 - **Long audio support** — hours-long input split at low-energy points into 30-second chunks; no 30-second feature truncation, memory released between chunks
+- **Optional chunk batching** — experimental offline multi-chunk decoding (`chunk_batch_size`, default 1) with independent per-chunk stops and masked tensor padding
 - **Word-level timestamps** — native MLX forced aligner (default, 2.6x faster than PyTorch alternative) with O(n log n) LIS-based timestamp correction
 - **Speaker diarization (optional)** — offline speaker-labeled outputs via `pyannote` integration (`--diarize`)
 - **4-bit and 8-bit quantization** — 8-bit matches fp16 output; 4-bit is 1.7x faster on 10 s clips, with quality measured on 100 speaker-balanced samples
@@ -29,7 +30,7 @@ This project rewrites every layer for MLX so the same model runs natively on M1/
 - **Speculative decoding** — experimental opt-in path (0.6B drafts for 1.7B target), parity-verified
 - **Streaming** — windowed re-decode with text-prefix rollback (the official Qwen3-ASR recipe); final text within ~2pp of offline quality on the multilingual-100 and long-form lanes
 - **Native WAV fast-path** — custom binary WAV parser bypasses ffmpeg for PCM/float WAV files
-- **735 tests** — every optimization is benchmark-gated with committed JSON artifacts
+- **765 tests** — every optimization is benchmark-gated with committed JSON artifacts
 - **Minimal dependencies** — mlx, numpy, regex, huggingface-hub
 
 ## Requirements
@@ -550,6 +551,40 @@ mlx-qwen3-asr --list-languages
 
 ## Experimental features
 
+### Chunk batching
+
+Offline transcription still splits audio at the same low-energy boundaries, and
+can decode several chunks per model step:
+
+```python
+result = transcribe("meeting.wav", chunk_batch_size=4)
+```
+
+```bash
+mlx-qwen3-asr meeting.wav --chunk-batch-size 4
+```
+
+- Default `1` keeps the existing serial path. `transcribe_batch()` still processes
+  files in order; the batch size applies to the chunks inside each file.
+- Offline only. `--streaming`, `--mic`, and `draft_model` reject values above 1.
+- Every row keeps its original audio features, prompt, token budget, and
+  independent EOS/repetition/length stop. Padding is tensor-only: mel frames are
+  extended for stacking, prompts are right-padded, and padded positions are
+  excluded from decode attention.
+- Results are returned in original chunk order. Forced alignment and diarization
+  still consume the original chunks. In batch mode, each group emits one
+  `chunk_started` event per row and then one `chunk_completed` event per row,
+  carrying the original `chunk_index`; groups are ordered by chunk length.
+- On a 10-minute Chinese sample (M4, 17 GB, 1.7B 8-bit), batch size 4 matched
+  all 32 chunk texts and all 2,797 aligned segments, cut ASR-only time 2.19x, and
+  cut the full timestamp path 1.88x. Peak MLX memory rose from 2.86 to 3.32 GB
+  without timestamps and from 4.66 to 5.08 GB with them.
+- The tested Japanese fine-tune did not meet the strict per-chunk text gate:
+  batch size 4 changed the normalized transcript on 3 of 31 chunks. Batch
+  arithmetic can still change borderline greedy tokens, so validate on the target
+  model/language before enabling this. Batch size 4 is the recommended start.
+  See the [benchmark note](docs/benchmarks/2027-01-01-chunk-batching.md).
+
 ### Speculative decoding
 
 Uses the 0.6B model as a draft to accelerate 1.7B inference. Currently parity-safe but slower on tested workloads due to draft audio encoder overhead:
@@ -666,9 +701,15 @@ Optional microphone flags: `--mic-device`, `--mic-duration-sec`, `--mic-sample-r
 
 ## API reference
 
-### `transcribe(audio, *, model, draft_model, context, language, return_timestamps, diarize, diarization_num_speakers, diarization_min_speakers, diarization_max_speakers, diarization_device, return_chunks, forced_aligner, dtype, max_new_tokens, num_draft_tokens, verbose, on_progress)`
+### `transcribe(audio, *, model, draft_model, context, language, return_timestamps, diarize, diarization_num_speakers, diarization_min_speakers, diarization_max_speakers, diarization_device, return_chunks, forced_aligner, dtype, max_new_tokens, chunk_batch_size, num_draft_tokens, verbose, on_progress)`
 
 Transcribe audio to text. Accepts a file path, numpy array, `mx.array`, or `(array, sample_rate)` tuple. Returns a `TranscriptionResult`.
+
+`chunk_batch_size` (default `1`) must be an integer and is the maximum number of
+offline chunks decoded per model step. Values above `1` are rejected with
+`draft_model`, and are available through `transcribe`, `transcribe_batch`,
+`Session.transcribe`, and the CLI's `--chunk-batch-size`. See
+[Chunk batching](#chunk-batching).
 
 `max_new_tokens=None` (default) uses a duration-aware per-chunk decode budget to
 avoid runaway generation on noisy inputs that do not emit EOS. Pass an integer
@@ -722,7 +763,7 @@ Frozen dataclass:
 This project enforces parity with the official PyTorch implementation. No optimization lands without passing quality gates and committing benchmark artifacts.
 
 ```bash
-# Unit tests (735 tests)
+# Unit tests (765 tests)
 pytest -q
 
 # Fast quality gate
@@ -803,7 +844,7 @@ mlx_qwen3_asr/
 ├── writers.py            # txt/json/srt/vtt/tsv writers, subtitle cue grouping
 └── config.py             # Dataclass configs
 
-tests/                    # 12,672 lines, 735 tests
+tests/                    # 13,500 lines, 765 tests
 scripts/                  # Benchmarks, evaluation, conversion, publishing
 docs/                     # Architecture, decisions, benchmarks, roadmap
 docs/benchmarks/          # 160+ committed artifacts for reproducibility
@@ -815,7 +856,7 @@ docs/benchmarks/          # 160+ committed artifacts for reproducibility
 git clone https://github.com/moona3k/mlx-qwen3-asr.git
 cd mlx-qwen3-asr
 pip install -e ".[dev]"
-pytest -q                 # 735 tests
+pytest -q                 # 765 tests
 ```
 
 ## Acknowledgments
