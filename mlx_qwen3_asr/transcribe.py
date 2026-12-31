@@ -28,7 +28,9 @@ from .forced_aligner import ForcedAligner
 from .generate import (
     FINISH_REASON_LENGTH,
     GenerationConfig,
+    GenerationResult,
     coerce_generation_result,
+    generate_batch_with_info,
     generate_speculative_with_info,
     generate_with_info,
     resolve_max_new_tokens,
@@ -49,9 +51,17 @@ from .tokenizer import (
 # variants. Kept patchable so tests can monkey-patch `transcribe.generate` to
 # return a list[int] (legacy contract); `coerce_generation_result` accepts both.
 generate = generate_with_info
+generate_batch = generate_batch_with_info
 generate_speculative = generate_speculative_with_info
 AudioInput = Union[str, Path, np.ndarray, mx.array, tuple[np.ndarray, int]]
 ProgressCallback = Callable[[dict[str, Any]], None]
+
+
+def _validate_chunk_batch_size(value: object) -> None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("chunk_batch_size must be an integer >= 1")
+    if value < 1:
+        raise ValueError(f"chunk_batch_size must be >= 1, got {value}")
 
 
 @dataclass(frozen=True)
@@ -94,9 +104,35 @@ class TranscribeOptions:
     forced_aligner: Optional[Union[str, ForcedAligner]] = None
     dtype: mx.Dtype = mx.float16
     max_new_tokens: Optional[int] = None
+    chunk_batch_size: int = 1
     num_draft_tokens: int = 4
     verbose: bool = False
     on_progress: Optional[ProgressCallback] = None
+
+    def __post_init__(self) -> None:
+        _validate_chunk_batch_size(self.chunk_batch_size)
+
+
+@dataclass
+class _BatchChunkRecord:
+    offset: float
+    duration_sec: float
+    language: str
+    text: str
+    generation: GenerationResult
+    segments: list[dict]
+
+
+def _validate_batch_options(
+    options: TranscribeOptions,
+    *,
+    draft_model: object,
+) -> None:
+    if options.chunk_batch_size > 1 and draft_model is not None:
+        raise ValueError(
+            "chunk_batch_size > 1 cannot be combined with draft_model; "
+            "speculative decoding is not batched."
+        )
 
 
 def _clear_mlx_cache() -> None:
@@ -167,6 +203,7 @@ def transcribe(
     forced_aligner: Optional[Union[str, ForcedAligner]] = None,
     dtype: mx.Dtype = mx.float16,
     max_new_tokens: Optional[int] = None,
+    chunk_batch_size: int = 1,
     num_draft_tokens: int = 4,
     verbose: bool = False,
     on_progress: Optional[ProgressCallback] = None,
@@ -202,6 +239,9 @@ def transcribe(
         dtype: Model dtype
         max_new_tokens: Maximum tokens to generate per chunk. When unset,
             a duration-aware cap is chosen for each chunk.
+        chunk_batch_size: Maximum number of offline audio chunks decoded
+            together. Values above 1 trade memory for throughput; the token
+            budget and stop reason remain per chunk. Defaults to 1 (serial).
         num_draft_tokens: Number of speculative draft tokens per verify step
         verbose: Print progress information
         on_progress: Optional callback receiving progress event dictionaries.
@@ -222,10 +262,12 @@ def transcribe(
         forced_aligner=forced_aligner,
         dtype=dtype,
         max_new_tokens=max_new_tokens,
+        chunk_batch_size=chunk_batch_size,
         num_draft_tokens=num_draft_tokens,
         verbose=verbose,
         on_progress=on_progress,
     )
+    _validate_batch_options(options, draft_model=draft_model)
     aligner, diarization_config = _resolve_runtime_options(options)
 
     # Load model
@@ -280,6 +322,7 @@ def transcribe_batch(
     forced_aligner: Optional[Union[str, ForcedAligner]] = None,
     dtype: mx.Dtype = mx.float16,
     max_new_tokens: Optional[int] = None,
+    chunk_batch_size: int = 1,
     num_draft_tokens: int = 4,
     verbose: bool = False,
     on_progress: Optional[ProgressCallback] = None,
@@ -317,10 +360,12 @@ def transcribe_batch(
         forced_aligner=forced_aligner,
         dtype=dtype,
         max_new_tokens=max_new_tokens,
+        chunk_batch_size=chunk_batch_size,
         num_draft_tokens=num_draft_tokens,
         verbose=verbose,
         on_progress=on_progress,
     )
+    _validate_batch_options(options, draft_model=draft_model)
     aligner, diarization_config = _resolve_runtime_options(options)
     model_obj, model_path = _resolve_model_components(model, dtype=options.dtype)
 
@@ -481,6 +526,38 @@ def _resolve_diarization_config(
     )
 
 
+def _decode_chunk_generation(
+    generation: GenerationResult,
+    tokenizer: Tokenizer,
+    forced_language: Optional[str],
+) -> tuple[str, str]:
+    raw_text = tokenizer.decode(generation.tokens)
+    lang, text = parse_asr_output(raw_text, user_language=forced_language)
+    return canonicalize_language(lang) or lang, text
+
+
+def _chunk_metadata(
+    *,
+    text: str,
+    offset: float,
+    duration_sec: float,
+    chunk_index: int,
+    language: str,
+    generation: GenerationResult,
+) -> dict[str, Any]:
+    return {
+        "text": text,
+        "start": float(offset),
+        "end": float(offset + duration_sec),
+        "chunk_index": int(chunk_index),
+        "language": language,
+        "finish_reason": generation.finish_reason,
+        "truncated": generation.truncated,
+        "generated_tokens": generation.generated_tokens,
+        "max_new_tokens": generation.max_new_tokens,
+    }
+
+
 def _transcribe_loaded_components(
     *,
     audio_np: np.ndarray,
@@ -496,12 +573,14 @@ def _transcribe_loaded_components(
     ``aligner`` and ``diarization_config`` are resolved by the caller (see
     ``_resolve_runtime_options``) because both may load models.
     """
+    _validate_batch_options(options, draft_model=draft_model_obj)
     dtype = options.dtype
     context = options.context
     language = options.language
     return_timestamps = options.return_timestamps
     return_chunks = options.return_chunks
     max_new_tokens = options.max_new_tokens
+    chunk_batch_size = options.chunk_batch_size
     num_draft_tokens = options.num_draft_tokens
     verbose = options.verbose
     on_progress = options.on_progress
@@ -532,7 +611,204 @@ def _transcribe_loaded_components(
         },
     )
 
-    for chunk_idx, (chunk_audio, offset) in enumerate(chunks):
+    if chunk_batch_size > 1:
+        order = sorted(
+            range(len(chunks)),
+            key=lambda index: (len(chunks[index][0]), index),
+        )
+        records: list[Optional[_BatchChunkRecord]] = [None] * len(chunks)
+        completed_segments = 0
+
+        for group_start in range(0, len(order), chunk_batch_size):
+            group_indices = sorted(order[group_start : group_start + chunk_batch_size])
+            group_chunks = [chunks[index] for index in group_indices]
+            durations = [
+                float(len(chunk_audio) / SAMPLE_RATE)
+                for chunk_audio, _ in group_chunks
+            ]
+            budgets = [
+                resolve_max_new_tokens(
+                    max_new_tokens,
+                    audio_duration_sec=duration,
+                )
+                for duration in durations
+            ]
+            gen_configs = [
+                GenerationConfig(
+                    max_new_tokens=budget,
+                    temperature=0.0,
+                    num_draft_tokens=num_draft_tokens,
+                )
+                for budget in budgets
+            ]
+
+            for row, chunk_idx in enumerate(group_indices):
+                offset = float(chunks[chunk_idx][1])
+                _emit_progress(
+                    on_progress,
+                    {
+                        "event": "chunk_started",
+                        "chunk_index": chunk_idx + 1,
+                        "total_chunks": len(chunks),
+                        "chunk_offset_sec": offset,
+                        "chunk_duration_sec": durations[row],
+                        "max_new_tokens": budgets[row],
+                        "audio_duration_sec": total_audio_sec,
+                        "processed_audio_sec": processed_sec,
+                        "progress": _safe_progress(processed_sec, total_audio_sec),
+                    },
+                )
+                if verbose:
+                    print(
+                        f"Processing chunk {chunk_idx + 1}/{len(chunks)} "
+                        f"(offset={offset:.1f}s, duration={durations[row]:.1f}s)"
+                    )
+
+            max_samples = max(len(chunk_audio) for chunk_audio, _ in group_chunks)
+            mel_parts = []
+            feature_lens_parts = []
+            for chunk_audio, _ in group_chunks:
+                padded_audio: np.ndarray = np.zeros(max_samples, dtype=np.float32)
+                padded_audio[: len(chunk_audio)] = chunk_audio
+                mel, feature_lens = compute_features(padded_audio)
+                mel_parts.append(mel)
+                feature_lens_parts.append(mx.reshape(feature_lens, (1,)))
+            mel_batch = mx.concatenate(mel_parts, axis=0)
+            feature_lens_batch = mx.concatenate(feature_lens_parts, axis=0)
+            audio_features, _ = model_obj.audio_tower(
+                mel_batch.astype(dtype), feature_lens_batch
+            )
+
+            n_audio_tokens = int(audio_features.shape[1])
+            if verbose:
+                print(f"  Audio features: {n_audio_tokens} tokens per chunk")
+
+            prompt_tokens = tokenizer.build_prompt_tokens(
+                n_audio_tokens=n_audio_tokens,
+                language=forced_language,
+                context=context,
+            )
+            input_ids = mx.array([prompt_tokens] * len(group_indices))
+            seq_len = int(input_ids.shape[1])
+            positions = mx.arange(seq_len)[None, :]
+            position_ids = mx.stack([positions, positions, positions], axis=1)
+            position_ids = mx.concatenate(
+                [position_ids] * len(group_indices), axis=0
+            )
+
+            generation_outputs = list(
+                generate_batch(
+                    model=model_obj,
+                    input_ids=input_ids,
+                    audio_features=audio_features,
+                    position_ids=position_ids,
+                    configs=gen_configs,
+                )
+            )
+            generations = [
+                coerce_generation_result(output, config)
+                for output, config in zip(
+                    generation_outputs, gen_configs, strict=True
+                )
+            ]
+            for row, chunk_idx in enumerate(group_indices):
+                generation = generations[row]
+                lang, text = _decode_chunk_generation(
+                    generation, tokenizer, forced_language
+                )
+                records[chunk_idx] = _BatchChunkRecord(
+                    offset=float(chunks[chunk_idx][1]),
+                    duration_sec=durations[row],
+                    language=lang,
+                    text=text,
+                    generation=generation,
+                    segments=[],
+                )
+
+            del (
+                mel_batch,
+                feature_lens_batch,
+                audio_features,
+                input_ids,
+                positions,
+                position_ids,
+                generation_outputs,
+                generations,
+                mel_parts,
+                feature_lens_parts,
+                mel,
+                feature_lens,
+                padded_audio,
+            )
+            _clear_mlx_cache()
+
+            for chunk_idx in group_indices:
+                record = records[chunk_idx]
+                assert record is not None
+                chunk_audio, offset = chunks[chunk_idx]
+                if needs_alignment and aligner is not None and record.text.strip():
+                    align_lang = forced_language or record.language
+                    if align_lang and align_lang != "unknown":
+                        aligned = aligner.align(chunk_audio, record.text, align_lang)
+                        record.segments = [
+                            {
+                                "text": item.text,
+                                "start": item.start_time + offset,
+                                "end": item.end_time + offset,
+                            }
+                            for item in aligned
+                        ]
+                if verbose:
+                    print(
+                        f"  [{record.language}] {record.text[:100]}"
+                        f"{'...' if len(record.text) > 100 else ''}"
+                    )
+                processed_sec += record.duration_sec
+                completed_segments += len(record.segments)
+                _emit_progress(
+                    on_progress,
+                    {
+                        "event": "chunk_completed",
+                        "chunk_index": chunk_idx + 1,
+                        "total_chunks": len(chunks),
+                        "chunk_offset_sec": record.offset,
+                        "chunk_duration_sec": record.duration_sec,
+                        "audio_duration_sec": total_audio_sec,
+                        "processed_audio_sec": processed_sec,
+                        "progress": _safe_progress(processed_sec, total_audio_sec),
+                        "language": record.language,
+                        "segment_count": (
+                            completed_segments if return_timestamps else 0
+                        ),
+                        "finish_reason": record.generation.finish_reason,
+                        "truncated": record.generation.truncated,
+                        "generated_tokens": record.generation.generated_tokens,
+                        "max_new_tokens": record.generation.max_new_tokens,
+                    },
+                )
+
+        for chunk_idx, record in enumerate(records):
+            if record is None:
+                raise AssertionError(f"batch omitted chunk {chunk_idx}")
+            all_texts.append(record.text)
+            all_finish_reasons.append(record.generation.finish_reason)
+            if return_chunks:
+                all_chunk_items.append(
+                    _chunk_metadata(
+                        text=record.text,
+                        offset=record.offset,
+                        duration_sec=record.duration_sec,
+                        chunk_index=chunk_idx,
+                        language=record.language,
+                        generation=record.generation,
+                    )
+                )
+            all_segments.extend(record.segments)
+            if detected_language == "unknown":
+                detected_language = record.language
+
+    serial_chunks = chunks if chunk_batch_size == 1 else []
+    for chunk_idx, (chunk_audio, offset) in enumerate(serial_chunks):
         chunk_duration_sec = float(len(chunk_audio) / SAMPLE_RATE)
         effective_max_new_tokens = resolve_max_new_tokens(
             max_new_tokens,
@@ -606,12 +882,11 @@ def _transcribe_loaded_components(
                 config=gen_config,
             )
         generation = coerce_generation_result(generation_output, gen_config)
-        output_tokens = generation.tokens
         all_finish_reasons.append(generation.finish_reason)
 
-        raw_text = tokenizer.decode(output_tokens)
-        lang, text = parse_asr_output(raw_text, user_language=forced_language)
-        lang = canonicalize_language(lang) or lang
+        lang, text = _decode_chunk_generation(
+            generation, tokenizer, forced_language
+        )
 
         if detected_language == "unknown":
             detected_language = lang
@@ -619,17 +894,14 @@ def _transcribe_loaded_components(
         all_texts.append(text)
         if return_chunks:
             all_chunk_items.append(
-                {
-                    "text": text,
-                    "start": float(offset),
-                    "end": float(offset + chunk_duration_sec),
-                    "chunk_index": int(chunk_idx),
-                    "language": lang,
-                    "finish_reason": generation.finish_reason,
-                    "truncated": generation.truncated,
-                    "generated_tokens": generation.generated_tokens,
-                    "max_new_tokens": generation.max_new_tokens,
-                }
+                _chunk_metadata(
+                    text=text,
+                    offset=offset,
+                    duration_sec=chunk_duration_sec,
+                    chunk_index=chunk_idx,
+                    language=lang,
+                    generation=generation,
+                )
             )
 
         if needs_alignment and aligner is not None and text.strip():

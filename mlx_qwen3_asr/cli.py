@@ -461,6 +461,15 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--chunk-batch-size",
+        type=int,
+        default=1,
+        help=(
+            "Decode up to N offline audio chunks per batch "
+            "(default: 1; >1 trades memory for throughput)"
+        ),
+    )
+    parser.add_argument(
         "--draft-model",
         default=None,
         help="Optional draft model for speculative decoding (e.g., Qwen/Qwen3-ASR-0.6B)",
@@ -589,6 +598,15 @@ def _validate_args(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
             "--streaming does not support --draft-model yet.",
         ),
         (args.mic and args.draft_model is not None, "--mic does not support --draft-model."),
+        (args.chunk_batch_size < 1, "--chunk-batch-size must be >= 1."),
+        (
+            args.chunk_batch_size > 1 and (args.streaming or args.mic),
+            "--chunk-batch-size > 1 is only supported for offline transcription.",
+        ),
+        (
+            args.chunk_batch_size > 1 and args.draft_model is not None,
+            "--chunk-batch-size > 1 cannot be combined with --draft-model.",
+        ),
         (args.mic_sample_rate <= 0, "--mic-sample-rate must be > 0."),
         (
             args.mic_duration_sec is not None and args.mic_duration_sec <= 0,
@@ -767,6 +785,7 @@ def _transcribe_file(
             forced_aligner=aligner,
             dtype=dtype,
             max_new_tokens=args.max_new_tokens,
+            chunk_batch_size=args.chunk_batch_size,
             num_draft_tokens=args.num_draft_tokens,
             verbose=args.verbose,
             on_progress=_ChunkProgressPrinter(enabled=show_progress, start_time=start_time),
