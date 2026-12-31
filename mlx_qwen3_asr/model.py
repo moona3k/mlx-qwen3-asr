@@ -253,6 +253,8 @@ class Qwen3ASRModel(nn.Module):
         audio_features: mx.array,
         position_ids: mx.array,
         cache: KVCache,
+        *,
+        last_token_indices: Optional[mx.array] = None,
     ) -> mx.array:
         """Prefill decode cache from prompt + injected audio features.
 
@@ -261,9 +263,13 @@ class Qwen3ASRModel(nn.Module):
             audio_features: Encoded audio features, shape (B, N_audio, D).
             position_ids: MRoPE position IDs for the prompt, shape (B, 3, L).
             cache: KV cache to populate in-place.
+            last_token_indices: Optional per-row last real prompt indices,
+                shape (B,). Lets batched prompts be right-padded with ignored
+                tail positions while still selecting each row's final logits.
 
         Returns:
-            Logits for the final prompt position, shape (B, 1, vocab_size).
+            Logits for the final prompt position (or each supplied index), shape
+            (B, 1, vocab_size).
         """
         embeds = self._embed_tokens(input_ids, validate_input_ids=True)
         audio_mask = cast(mx.array, input_ids == self.audio_token_id)
@@ -275,7 +281,12 @@ class Qwen3ASRModel(nn.Module):
             attention_mask=None,
             cache=cache,
         )
-        return self.lm_head(hidden[:, -1:, :])
+        if last_token_indices is None:
+            hidden = hidden[:, -1:, :]
+        else:
+            indices = last_token_indices[:, None, None]
+            hidden = mx.take_along_axis(hidden, indices, axis=1)
+        return self.lm_head(hidden)
 
     def step(
         self,
@@ -284,6 +295,7 @@ class Qwen3ASRModel(nn.Module):
         cache: KVCache,
         *,
         validate_input_ids: bool = True,
+        attention_mask: Optional[mx.array] = None,
     ) -> mx.array:
         """Decode one autoregressive step with an existing cache.
 
@@ -294,6 +306,8 @@ class Qwen3ASRModel(nn.Module):
             validate_input_ids: Whether to run strict token-range validation.
                 External callers should keep this enabled. Generation hot paths
                 may disable it to reduce per-token overhead.
+            attention_mask: Optional additive mask over the full cache after
+                appending this token, broadcastable to (B, H, 1, S).
 
         Returns:
             Step logits, shape (B, 1, vocab_size).
@@ -305,7 +319,7 @@ class Qwen3ASRModel(nn.Module):
         hidden = self.model(
             inputs_embeds=embeds,
             position_ids=position_ids,
-            attention_mask=None,
+            attention_mask=attention_mask,
             cache=cache,
         )
         return self.lm_head(hidden)

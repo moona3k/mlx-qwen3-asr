@@ -250,23 +250,28 @@ def generate_batch_with_info(
     audio_features: mx.array,
     position_ids: mx.array,
     configs: list[GenerationConfig],
+    *,
+    prompt_lengths: Optional[list[int]] = None,
 ) -> list[GenerationResult]:
     """Generate one greedy continuation per batch row with independent stops.
 
     Args:
         model: Qwen3-ASR model.
-        input_ids: Prompt token IDs, shape `(B, seq_len)`.
+        input_ids: Prompt token IDs, shape `(B, seq_len)`. Rows may be
+            right-padded after their real prompt.
         audio_features: Encoded audio features, shape `(B, n_audio, dim)`.
         position_ids: MRoPE position IDs, shape `(B, 3, seq_len)`.
         configs: One greedy config per row. Each row uses its own token budget,
             EOS tokens, and repetition checks.
+        prompt_lengths: Optional per-row real prompt lengths. Padding after
+            these positions is excluded from each row's later decode attention.
 
     Returns:
         One `GenerationResult` per row, in input order.
 
     Raises:
         ValueError: If the batch size and configs differ, a row is not greedy,
-            or a token budget is negative.
+            a token budget is negative, or prompt lengths are invalid.
     """
     batch_size = int(input_ids.shape[0])
     if batch_size == 0 or len(configs) != batch_size:
@@ -281,6 +286,20 @@ def generate_batch_with_info(
         if config.temperature != 0.0:
             raise ValueError("Batch decoding currently supports greedy mode only.")
 
+    seq_len = int(input_ids.shape[1])
+    if prompt_lengths is None:
+        prompt_lengths = [seq_len] * batch_size
+    elif len(prompt_lengths) != batch_size:
+        raise ValueError(
+            f"prompt_lengths length ({len(prompt_lengths)}) must match "
+            f"input batch size ({batch_size})"
+        )
+    elif any(length < 1 or length > seq_len for length in prompt_lengths):
+        raise ValueError(
+            f"prompt_lengths must be in [1, {seq_len}], got {prompt_lengths}"
+        )
+    has_padding = any(length < seq_len for length in prompt_lengths)
+
     budgets = [int(config.max_new_tokens) for config in configs]
     if max(budgets) == 0:
         return [
@@ -293,13 +312,33 @@ def generate_batch_with_info(
             for _ in configs
         ]
 
-    cache = model.create_cache(max_seq_len=int(input_ids.shape[1] + max(budgets)))
-    logits = model.prefill(
-        input_ids=input_ids,
-        audio_features=audio_features,
-        position_ids=position_ids,
-        cache=cache,
-    )
+    cache = model.create_cache(max_seq_len=seq_len + max(budgets))
+    if has_padding:
+        logits = model.prefill(
+            input_ids=input_ids,
+            audio_features=audio_features,
+            position_ids=position_ids,
+            cache=cache,
+            last_token_indices=mx.array(
+                [length - 1 for length in prompt_lengths], dtype=mx.int32
+            ),
+        )
+    else:
+        logits = model.prefill(
+            input_ids=input_ids,
+            audio_features=audio_features,
+            position_ids=position_ids,
+            cache=cache,
+        )
+
+    prompt_mask = None
+    if has_padding:
+        mask_np: np.ndarray = np.zeros(
+            (batch_size, 1, 1, seq_len), dtype=np.float32
+        )
+        for row, length in enumerate(prompt_lengths):
+            mask_np[row, :, :, length:] = -1e9
+        prompt_mask = mx.array(mask_np).astype(logits.dtype)
 
     generated: list[list[int]] = [[] for _ in range(batch_size)]
     first_tokens = _sample_batch(logits[:, -1, :])
@@ -307,13 +346,6 @@ def generate_batch_with_info(
         if budgets[row] > 0:
             generated[row].append(token)
     done = [budget == 0 for budget in budgets]
-
-    seq_len = int(input_ids.shape[1])
-    next_pos_3d = _build_decode_positions(
-        seq_len=seq_len,
-        max_new_tokens=max(budgets),
-        dtype=position_ids.dtype,
-    )
 
     for step in range(1, max(budgets)):
         active_rows: list[int] = []
@@ -337,13 +369,37 @@ def generate_batch_with_info(
         next_ids = mx.array(
             [[generated[row][-1] if generated[row] else 0] for row in range(batch_size)]
         )
-        next_position_ids = next_pos_3d[:, :, step - 1 : step]
-        logits = model.step(
-            input_ids=next_ids,
-            position_ids=next_position_ids,
-            cache=cache,
-            validate_input_ids=False,
+        position_base = mx.array(
+            [length + step - 1 for length in prompt_lengths],
+            dtype=position_ids.dtype,
         )
+        next_position_ids = mx.stack(
+            [position_base, position_base, position_base], axis=1
+        )[:, :, None]
+        if prompt_mask is not None:
+            attention_mask = mx.concatenate(
+                [
+                    prompt_mask,
+                    mx.zeros(
+                        (batch_size, 1, 1, step), dtype=prompt_mask.dtype
+                    ),
+                ],
+                axis=-1,
+            )
+            logits = model.step(
+                input_ids=next_ids,
+                position_ids=next_position_ids,
+                cache=cache,
+                validate_input_ids=False,
+                attention_mask=attention_mask,
+            )
+        else:
+            logits = model.step(
+                input_ids=next_ids,
+                position_ids=next_position_ids,
+                cache=cache,
+                validate_input_ids=False,
+            )
         sampled = _sample_batch(logits[:, -1, :])
         for row in active_rows:
             generated[row].append(sampled[row])

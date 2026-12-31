@@ -398,13 +398,24 @@ class _BatchDecodeModel:
         self.step_tokens = step_tokens
         self.max_seq_len: int | None = None
         self.prefill_shapes: list[tuple[tuple[int, ...], ...]] = []
+        self.last_token_indices: list[list[int] | None] = []
         self.step_inputs: list[list[int]] = []
+        self.step_positions: list[list[list[int]]] = []
+        self.attention_masks: list[list[list[float]] | None] = []
 
     def create_cache(self, max_seq_len=None):  # noqa: ANN001
         self.max_seq_len = max_seq_len
         return object()
 
-    def prefill(self, input_ids, audio_features, position_ids, cache):  # noqa: ANN001,E501
+    def prefill(  # noqa: ANN001
+        self,
+        input_ids,
+        audio_features,
+        position_ids,
+        cache,
+        *,
+        last_token_indices=None,
+    ):
         self.prefill_shapes.append(
             (
                 tuple(input_ids.shape),
@@ -412,10 +423,32 @@ class _BatchDecodeModel:
                 tuple(position_ids.shape),
             )
         )
+        self.last_token_indices.append(
+            None
+            if last_token_indices is None
+            else np.array(last_token_indices).reshape(-1).tolist()
+        )
         return _one_hot_logits(self.first_tokens)
 
-    def step(self, input_ids, position_ids, cache, *, validate_input_ids=True):  # noqa: ANN001,E501
+    def step(  # noqa: ANN001,E501
+        self,
+        input_ids,
+        position_ids,
+        cache,
+        *,
+        validate_input_ids=True,
+        attention_mask=None,
+    ):
         self.step_inputs.append(np.array(input_ids).reshape(-1).tolist())
+        batch_size = int(input_ids.shape[0])
+        self.step_positions.append(
+            np.array(position_ids).reshape(batch_size, 3).tolist()
+        )
+        self.attention_masks.append(
+            None
+            if attention_mask is None
+            else np.array(attention_mask).reshape(batch_size, -1).tolist()
+        )
         return _one_hot_logits(self.step_tokens[len(self.step_inputs) - 1])
 
 
@@ -509,6 +542,55 @@ class TestGenerateBatch:
         assert results[1].finish_reason == FINISH_REASON_REPETITION
         assert results[1].truncated is False
         assert len(model.step_inputs) == REPETITION_THRESHOLD - 1
+
+    def test_prompt_padding_uses_row_indices_positions_and_mask(self):
+        model = _BatchDecodeModel(first_tokens=[1, 5], step_tokens=[[2, 6]])
+        results = generate_batch_with_info(
+            model=model,
+            input_ids=mx.array([[9, 9, 0, 0], [9, 9, 9, 9]], dtype=mx.int32),
+            audio_features=mx.zeros((2, 7, 4)),
+            position_ids=mx.array(
+                [
+                    [[0, 1, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0]],
+                    [[0, 1, 2, 3], [0, 1, 2, 3], [0, 1, 2, 3]],
+                ],
+                dtype=mx.int32,
+            ),
+            configs=[
+                GenerationConfig(max_new_tokens=1, eos_token_ids=[7]),
+                GenerationConfig(max_new_tokens=2, eos_token_ids=[7]),
+            ],
+            prompt_lengths=[2, 4],
+        )
+
+        assert [result.tokens for result in results] == [[1], [5, 6]]
+        assert model.last_token_indices == [[1, 3]]
+        assert model.step_inputs == [[1, 5]]
+        assert model.step_positions == [[[2, 2, 2], [4, 4, 4]]]
+        assert model.attention_masks is not None
+        mask = model.attention_masks[0]
+        assert mask is not None
+        assert mask[0][:2] == [0.0, 0.0]
+        assert mask[0][2:4] == [-1e9, -1e9]
+        assert mask[0][4] == 0.0
+        assert mask[1] == [0.0, 0.0, 0.0, 0.0, 0.0]
+
+    def test_rejects_invalid_prompt_lengths(self):
+        model = _BatchDecodeModel(first_tokens=[1, 2], step_tokens=[])
+        kwargs = {
+            "model": model,
+            "input_ids": mx.zeros((2, 5), dtype=mx.int32),
+            "audio_features": mx.zeros((2, 7, 4)),
+            "position_ids": mx.zeros((2, 3, 5), dtype=mx.int32),
+            "configs": [GenerationConfig(max_new_tokens=1) for _ in range(2)],
+        }
+
+        with pytest.raises(ValueError, match="prompt_lengths length"):
+            generate_batch_with_info(**kwargs, prompt_lengths=[5])
+        with pytest.raises(ValueError, match="prompt_lengths must be"):
+            generate_batch_with_info(**kwargs, prompt_lengths=[0, 5])
+        with pytest.raises(ValueError, match="prompt_lengths must be"):
+            generate_batch_with_info(**kwargs, prompt_lengths=[2, 6])
 
     def test_rejects_invalid_batch_configs(self):
         model = _BatchDecodeModel(first_tokens=[1], step_tokens=[])

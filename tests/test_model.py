@@ -764,6 +764,84 @@ class TestThreadPortability:
 
 
 class TestBatchedDecoder:
+    def test_padded_prefill_and_masked_step_match_single_row(self):
+        cfg = _tiny_asr_config()
+        cfg.text_config.head_dim = 128
+        model = Qwen3ASRModel(cfg)
+        hidden_size = cfg.text_config.hidden_size
+        input_ids = mx.array(
+            [[3, 4, 5, 6, 0, 0], [3, 4, 5, 6, 7, 8]], dtype=mx.int32
+        )
+        positions_np = np.zeros((2, 3, 6), dtype=np.int32)
+        positions_np[0, :, :4] = np.arange(4, dtype=np.int32)[None, :]
+        positions_np[1, :, :] = np.arange(6, dtype=np.int32)[None, :]
+        position_ids = mx.array(positions_np)
+        audio_features = mx.zeros((2, 1, hidden_size))
+
+        batch_cache = model.create_cache(max_seq_len=8)
+        batch_logits = model.prefill(
+            input_ids=input_ids,
+            audio_features=audio_features,
+            position_ids=position_ids,
+            cache=batch_cache,
+            last_token_indices=mx.array([3, 5], dtype=mx.int32),
+        )
+        mx.eval(batch_logits)
+        batch_logits_np = np.array(batch_logits, dtype=np.float32)
+        for row, length in ((0, 4), (1, 6)):
+            single_cache = model.create_cache(max_seq_len=8)
+            single_logits = model.prefill(
+                input_ids=input_ids[row : row + 1, :length],
+                audio_features=audio_features[row : row + 1],
+                position_ids=position_ids[row : row + 1, :, :length],
+                cache=single_cache,
+            )
+            mx.eval(single_logits)
+            np.testing.assert_allclose(
+                batch_logits_np[row : row + 1],
+                np.array(single_logits, dtype=np.float32),
+                atol=1e-4,
+                rtol=1e-4,
+            )
+
+        next_ids = mx.array([[9], [10]], dtype=mx.int32)
+        next_positions = mx.array(
+            [[[4], [4], [4]], [[6], [6], [6]]], dtype=mx.int32
+        )
+        mask_np = np.zeros((2, 1, 1, 6), dtype=np.float32)
+        mask_np[0, :, :, 4:] = -1e9
+        step_mask = np.concatenate(
+            [mask_np, np.zeros((2, 1, 1, 1), dtype=np.float32)], axis=-1
+        )
+        batch_step = model.step(
+            next_ids,
+            next_positions,
+            cache=batch_cache,
+            attention_mask=mx.array(step_mask),
+        )
+        mx.eval(batch_step)
+        batch_step_np = np.array(batch_step, dtype=np.float32)
+        for row, length, next_position in ((0, 4, 4), (1, 6, 6)):
+            single_cache = model.create_cache(max_seq_len=8)
+            model.prefill(
+                input_ids=input_ids[row : row + 1, :length],
+                audio_features=audio_features[row : row + 1],
+                position_ids=position_ids[row : row + 1, :, :length],
+                cache=single_cache,
+            )
+            single_step = model.step(
+                next_ids[row : row + 1],
+                mx.full((1, 3, 1), next_position, dtype=mx.int32),
+                cache=single_cache,
+            )
+            mx.eval(single_step)
+            np.testing.assert_allclose(
+                batch_step_np[row : row + 1],
+                np.array(single_step, dtype=np.float32),
+                atol=1e-4,
+                rtol=1e-4,
+            )
+
     def test_batched_forward_and_step_match_single_row(self):
         cfg = _tiny_asr_config()
         cfg.text_config.head_dim = 128

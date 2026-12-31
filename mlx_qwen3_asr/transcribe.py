@@ -664,37 +664,67 @@ def _transcribe_loaded_components(
                         f"(offset={offset:.1f}s, duration={durations[row]:.1f}s)"
                     )
 
-            max_samples = max(len(chunk_audio) for chunk_audio, _ in group_chunks)
             mel_parts = []
             feature_lens_parts = []
             for chunk_audio, _ in group_chunks:
-                padded_audio: np.ndarray = np.zeros(max_samples, dtype=np.float32)
-                padded_audio[: len(chunk_audio)] = chunk_audio
-                mel, feature_lens = compute_features(padded_audio)
+                mel, feature_lens = compute_features(chunk_audio)
                 mel_parts.append(mel)
                 feature_lens_parts.append(mx.reshape(feature_lens, (1,)))
+            max_mel_frames = max(int(mel.shape[2]) for mel in mel_parts)
+            for row, mel in enumerate(mel_parts):
+                pad_frames = max_mel_frames - int(mel.shape[2])
+                if pad_frames > 0:
+                    mel_parts[row] = mx.concatenate(
+                        [
+                            mel,
+                            mx.zeros(
+                                (mel.shape[0], mel.shape[1], pad_frames),
+                                dtype=mel.dtype,
+                            ),
+                        ],
+                        axis=2,
+                    )
             mel_batch = mx.concatenate(mel_parts, axis=0)
             feature_lens_batch = mx.concatenate(feature_lens_parts, axis=0)
-            audio_features, _ = model_obj.audio_tower(
+            audio_features, audio_token_lens = model_obj.audio_tower(
                 mel_batch.astype(dtype), feature_lens_batch
             )
 
-            n_audio_tokens = int(audio_features.shape[1])
+            audio_token_counts = [
+                int(count) for count in np.array(audio_token_lens).reshape(-1)
+            ]
+            if len(audio_token_counts) != len(group_indices):
+                raise AssertionError(
+                    "audio tower returned "
+                    f"{len(audio_token_counts)} lengths for {len(group_indices)} chunks"
+                )
             if verbose:
-                print(f"  Audio features: {n_audio_tokens} tokens per chunk")
+                print(f"  Audio features: {audio_token_counts} tokens per chunk")
 
-            prompt_tokens = tokenizer.build_prompt_tokens(
-                n_audio_tokens=n_audio_tokens,
-                language=forced_language,
-                context=context,
+            prompt_rows = [
+                tokenizer.build_prompt_tokens(
+                    n_audio_tokens=count,
+                    language=forced_language,
+                    context=context,
+                )
+                for count in audio_token_counts
+            ]
+            prompt_lengths = [len(tokens) for tokens in prompt_rows]
+            max_prompt_len = max(prompt_lengths)
+            input_ids = mx.array(
+                [
+                    tokens + [0] * (max_prompt_len - len(tokens))
+                    for tokens in prompt_rows
+                ]
             )
-            input_ids = mx.array([prompt_tokens] * len(group_indices))
-            seq_len = int(input_ids.shape[1])
-            positions = mx.arange(seq_len)[None, :]
-            position_ids = mx.stack([positions, positions, positions], axis=1)
-            position_ids = mx.concatenate(
-                [position_ids] * len(group_indices), axis=0
+            positions_np: np.ndarray = np.zeros(
+                (len(group_indices), 3, max_prompt_len), dtype=np.int32
             )
+            for row, length in enumerate(prompt_lengths):
+                positions_np[row, :, :length] = np.arange(
+                    length, dtype=np.int32
+                )[None, :]
+            position_ids = mx.array(positions_np)
 
             generation_outputs = list(
                 generate_batch(
@@ -703,6 +733,7 @@ def _transcribe_loaded_components(
                     audio_features=audio_features,
                     position_ids=position_ids,
                     configs=gen_configs,
+                    prompt_lengths=prompt_lengths,
                 )
             )
             generations = [
@@ -729,8 +760,8 @@ def _transcribe_loaded_components(
                 mel_batch,
                 feature_lens_batch,
                 audio_features,
+                audio_token_lens,
                 input_ids,
-                positions,
                 position_ids,
                 generation_outputs,
                 generations,
@@ -738,7 +769,8 @@ def _transcribe_loaded_components(
                 feature_lens_parts,
                 mel,
                 feature_lens,
-                padded_audio,
+                prompt_rows,
+                positions_np,
             )
             _clear_mlx_cache()
 

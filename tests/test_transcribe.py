@@ -72,14 +72,31 @@ class _DummyAligner:
 
 
 class _BatchMarkerModel(_DummyModel):
+    def __init__(self):
+        self.audio_tower_calls = []
+
     def audio_tower(self, mel: mx.array, feature_lens: mx.array):
+        self.audio_tower_calls.append(
+            (
+                tuple(mel.shape),
+                [int(value) for value in np.array(feature_lens).reshape(-1)],
+            )
+        )
         batch_size = int(mel.shape[0])
-        markers = mel[:, 0, 0].astype(mx.float32).reshape(batch_size, 1, 1)
-        features = mx.broadcast_to(markers, (batch_size, 2, 2048))
-        return features, mx.array([2] * batch_size, dtype=mx.int32)
+        markers = np.array(mel[:, 0, 0].astype(mx.float32))
+        token_counts = [int(round(float(marker))) + 1 for marker in markers]
+        feature_array = np.zeros((batch_size, max(token_counts), 2048), dtype=np.float32)
+        for row, marker in enumerate(markers):
+            feature_array[row, 0, 0] = float(marker)
+        return mx.array(feature_array), mx.array(token_counts, dtype=mx.int32)
 
 
 class _BatchMarkerTokenizer(_DummyTokenizer):
+    def build_prompt_tokens(
+        self, n_audio_tokens: int, language: str | None = None, context: str = "",
+    ) -> list[int]:
+        return [7] * n_audio_tokens + [8]
+
     def decode(self, ids: list[int]) -> str:
         languages = {1: "Chinese", 2: "English", 3: "Japanese", 4: "Chinese"}
         token = ids[0] if ids else 0
@@ -1053,9 +1070,10 @@ def test_transcribe_batches_chunks_restores_order_and_progress(monkeypatch):
     def fake_features(audio):
         feature_lengths.append(len(audio))
         marker = float(audio[0])
+        frames = 100 + int(marker)
         return (
-            mx.full((1, 128, 100), marker, dtype=mx.float32),
-            mx.array([100], dtype=mx.int32),
+            mx.full((1, 128, frames), marker, dtype=mx.float32),
+            mx.array([frames], dtype=mx.int32),
         )
 
     batches = []
@@ -1072,6 +1090,7 @@ def test_transcribe_batches_chunks_restores_order_and_progress(monkeypatch):
                 tuple(kwargs["position_ids"].shape),
                 row_markers,
                 [config.max_new_tokens for config in configs],
+                kwargs["prompt_lengths"],
             )
         )
         return [
@@ -1100,10 +1119,14 @@ def test_transcribe_batches_chunks_restores_order_and_progress(monkeypatch):
         on_progress=events.append,
     )
 
-    assert feature_lengths == [160000, 160000, 192000, 192000]
+    assert feature_lengths == [144000, 160000, 192000, 176000]
+    assert model.audio_tower_calls == [
+        ((2, 128, 104), [103, 104]),
+        ((2, 128, 102), [102, 101]),
+    ]
     assert batches == [
-        ((2, 3), (2, 3, 3), [3, 4], [140, 152]),
-        ((2, 3), (2, 3, 3), [2, 1], [176, 164]),
+        ((2, 6), (2, 3, 6), [3, 4], [140, 152], [5, 6]),
+        ((2, 4), (2, 3, 4), [2, 1], [176, 164], [4, 3]),
     ]
     assert aligner.calls == [
         (144000, "text3"),
