@@ -244,6 +244,122 @@ def generate_with_info(
     return _finalize_generation_result(generated, config)
 
 
+def generate_batch_with_info(
+    model: Qwen3ASRModel,
+    input_ids: mx.array,
+    audio_features: mx.array,
+    position_ids: mx.array,
+    configs: list[GenerationConfig],
+) -> list[GenerationResult]:
+    """Generate one greedy continuation per batch row with independent stops.
+
+    Args:
+        model: Qwen3-ASR model.
+        input_ids: Prompt token IDs, shape `(B, seq_len)`.
+        audio_features: Encoded audio features, shape `(B, n_audio, dim)`.
+        position_ids: MRoPE position IDs, shape `(B, 3, seq_len)`.
+        configs: One greedy config per row. Each row uses its own token budget,
+            EOS tokens, and repetition checks.
+
+    Returns:
+        One `GenerationResult` per row, in input order.
+
+    Raises:
+        ValueError: If the batch size and configs differ, a row is not greedy,
+            or a token budget is negative.
+    """
+    batch_size = int(input_ids.shape[0])
+    if batch_size == 0 or len(configs) != batch_size:
+        raise ValueError(
+            f"configs length ({len(configs)}) must match input batch size ({batch_size})"
+        )
+    for config in configs:
+        if config.max_new_tokens < 0:
+            raise ValueError(
+                f"max_new_tokens must be >= 0, got {config.max_new_tokens}"
+            )
+        if config.temperature != 0.0:
+            raise ValueError("Batch decoding currently supports greedy mode only.")
+
+    budgets = [int(config.max_new_tokens) for config in configs]
+    if max(budgets) == 0:
+        return [
+            GenerationResult(
+                tokens=[],
+                finish_reason=FINISH_REASON_LENGTH,
+                generated_tokens=0,
+                max_new_tokens=0,
+            )
+            for _ in configs
+        ]
+
+    cache = model.create_cache(max_seq_len=int(input_ids.shape[1] + max(budgets)))
+    logits = model.prefill(
+        input_ids=input_ids,
+        audio_features=audio_features,
+        position_ids=position_ids,
+        cache=cache,
+    )
+
+    generated: list[list[int]] = [[] for _ in range(batch_size)]
+    first_tokens = _sample_batch(logits[:, -1, :])
+    for row, token in enumerate(first_tokens):
+        if budgets[row] > 0:
+            generated[row].append(token)
+    done = [budget == 0 for budget in budgets]
+
+    seq_len = int(input_ids.shape[1])
+    next_pos_3d = _build_decode_positions(
+        seq_len=seq_len,
+        max_new_tokens=max(budgets),
+        dtype=position_ids.dtype,
+    )
+
+    for step in range(1, max(budgets)):
+        active_rows: list[int] = []
+        for row in range(batch_size):
+            if done[row]:
+                continue
+            row_tokens = generated[row]
+            if len(row_tokens) >= budgets[row]:
+                done[row] = True
+                continue
+            if row_tokens[-1] in configs[row].eos_token_ids:
+                done[row] = True
+                continue
+            if _detect_repetition(row_tokens):
+                done[row] = True
+                continue
+            active_rows.append(row)
+        if not active_rows:
+            break
+
+        next_ids = mx.array(
+            [[generated[row][-1] if generated[row] else 0] for row in range(batch_size)]
+        )
+        next_position_ids = next_pos_3d[:, :, step - 1 : step]
+        logits = model.step(
+            input_ids=next_ids,
+            position_ids=next_position_ids,
+            cache=cache,
+            validate_input_ids=False,
+        )
+        sampled = _sample_batch(logits[:, -1, :])
+        for row in active_rows:
+            generated[row].append(sampled[row])
+
+        _periodic_eval(
+            cache=cache,
+            step=step,
+            eval_interval=configs[0].eval_interval,
+        )
+
+    return [
+        _finalize_generation_result(generated[row], configs[row])
+        for row in range(batch_size)
+    ]
+
+
 def generate_speculative(
     model: Qwen3ASRModel,
     draft_model: Qwen3ASRModel,
@@ -496,6 +612,11 @@ def _sample(logits: mx.array, temperature: float) -> int:
         return scalar_int(mx.argmax(logits))
     # Temperature sampling — pass logits directly (categorical expects log-probs)
     return scalar_int(mx.random.categorical(logits / temperature))
+
+
+def _sample_batch(logits: mx.array) -> list[int]:
+    """Select one greedy token per row from logits shaped (B, vocab_size)."""
+    return [int(token) for token in np.array(mx.argmax(logits, axis=-1)).reshape(-1)]
 
 
 def _build_decode_positions(

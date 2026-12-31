@@ -763,6 +763,59 @@ class TestThreadPortability:
         assert logits_shape == (1, 3, cfg.text_config.vocab_size)
 
 
+class TestBatchedDecoder:
+    def test_batched_forward_and_step_match_single_row(self):
+        cfg = _tiny_asr_config()
+        cfg.text_config.head_dim = 128
+        model = Qwen3ASRModel(cfg)
+        input_ids = mx.array([[3, 4, 5, 6, 7, 8], [9, 10, 11, 12, 13, 14]], dtype=mx.int32)
+        position_ids = mx.full((2, 3, 6), 0, dtype=mx.int32)
+        position_ids[:, :, 1:] = mx.arange(1, 6, dtype=mx.int32)[None, None, :]
+
+        batch_logits = model(input_ids, position_ids=position_ids)
+        mx.eval(batch_logits)
+        batch_logits_np = np.array(batch_logits, dtype=np.float32)
+        for row in range(2):
+            single_logits = model(
+                input_ids[row : row + 1],
+                position_ids=position_ids[row : row + 1],
+            )
+            mx.eval(single_logits)
+            np.testing.assert_allclose(
+                batch_logits_np[row : row + 1],
+                np.array(single_logits, dtype=np.float32),
+                atol=1e-4,
+                rtol=1e-4,
+            )
+
+        next_ids = mx.array([[15], [16]], dtype=mx.int32)
+        next_positions = mx.full((2, 3, 1), 6, dtype=mx.int32)
+        batch_cache = model.create_cache(max_seq_len=8)
+        model(input_ids, position_ids=position_ids, cache=batch_cache)
+        batch_step = model.step(next_ids, next_positions, cache=batch_cache)
+        mx.eval(batch_step)
+        batch_step_np = np.array(batch_step, dtype=np.float32)
+        for row in range(2):
+            single_cache = model.create_cache(max_seq_len=8)
+            model(
+                input_ids[row : row + 1],
+                position_ids=position_ids[row : row + 1],
+                cache=single_cache,
+            )
+            single_step = model.step(
+                next_ids[row : row + 1],
+                next_positions[row : row + 1],
+                cache=single_cache,
+            )
+            mx.eval(single_step)
+            np.testing.assert_allclose(
+                batch_step_np[row : row + 1],
+                np.array(single_step, dtype=np.float32),
+                atol=1e-4,
+                rtol=1e-4,
+            )
+
+
 # ---------------------------------------------------------------------------
 # Qwen3ASRModel instantiation
 # ---------------------------------------------------------------------------
