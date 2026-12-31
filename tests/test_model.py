@@ -11,6 +11,11 @@ import pytest
 
 import mlx_qwen3_asr.encoder as encoder_module
 from mlx_qwen3_asr.config import AudioEncoderConfig, Qwen3ASRConfig, TextDecoderConfig
+from mlx_qwen3_asr.generate import (
+    GenerationConfig,
+    generate_batch_with_info,
+    generate_with_info,
+)
 from mlx_qwen3_asr.model import (
     AudioAttention,
     AudioEncoder,
@@ -764,6 +769,57 @@ class TestThreadPortability:
 
 
 class TestBatchedDecoder:
+    def test_padded_batch_multi_step_matches_single_rows(self):
+        cfg = _tiny_asr_config()
+        cfg.text_config.head_dim = 128
+        model = Qwen3ASRModel(cfg)
+        hidden_size = cfg.text_config.hidden_size
+        prompt_rows = [
+            [3, 4, 5, 6],
+            [3, 7, 8, 9, 10, 11, 12],
+            [13, 14, 15],
+        ]
+        budgets = [8, 11, 6]
+        max_len = max(len(row) for row in prompt_rows)
+        input_np = np.zeros((3, max_len), dtype=np.int32)
+        positions_np = np.zeros((3, 3, max_len), dtype=np.int32)
+        for row_index, tokens in enumerate(prompt_rows):
+            input_np[row_index, : len(tokens)] = tokens
+            positions_np[row_index, :, : len(tokens)] = np.arange(
+                len(tokens), dtype=np.int32
+            )[None, :]
+        audio_features = mx.zeros((3, 1, hidden_size))
+
+        batch_results = generate_batch_with_info(
+            model=model,
+            input_ids=mx.array(input_np),
+            audio_features=audio_features,
+            position_ids=mx.array(positions_np),
+            configs=[
+                GenerationConfig(max_new_tokens=budget, eos_token_ids=[999])
+                for budget in budgets
+            ],
+            prompt_lengths=[len(row) for row in prompt_rows],
+        )
+
+        for row_index, (tokens, budget) in enumerate(
+            zip(prompt_rows, budgets, strict=True)
+        ):
+            serial = generate_with_info(
+                model=model,
+                input_ids=mx.array([tokens], dtype=mx.int32),
+                audio_features=audio_features[row_index : row_index + 1],
+                position_ids=mx.array(
+                    positions_np[row_index : row_index + 1, :, : len(tokens)]
+                ),
+                config=GenerationConfig(
+                    max_new_tokens=budget, eos_token_ids=[999]
+                ),
+            )
+            assert batch_results[row_index].tokens == serial.tokens
+            assert batch_results[row_index].finish_reason == serial.finish_reason
+            assert batch_results[row_index].generated_tokens == serial.generated_tokens
+
     def test_padded_prefill_and_masked_step_match_single_row(self):
         cfg = _tiny_asr_config()
         cfg.text_config.head_dim = 128

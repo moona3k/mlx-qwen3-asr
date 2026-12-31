@@ -612,6 +612,17 @@ class TestGenerateBatch:
                 **kwargs,
                 configs=[GenerationConfig(max_new_tokens=1, temperature=0.1)],
             )
+        with pytest.raises(ValueError, match="eval_interval"):
+            generate_batch_with_info(
+                model=model,
+                input_ids=mx.zeros((2, 5), dtype=mx.int32),
+                audio_features=mx.zeros((2, 7, 4)),
+                position_ids=mx.zeros((2, 3, 5), dtype=mx.int32),
+                configs=[
+                    GenerationConfig(max_new_tokens=1, eval_interval=1),
+                    GenerationConfig(max_new_tokens=1, eval_interval=2),
+                ],
+            )
 
 
 class TestBuildDecodePositions:

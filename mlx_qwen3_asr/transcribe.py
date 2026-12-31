@@ -123,16 +123,24 @@ class _BatchChunkRecord:
     segments: list[dict]
 
 
+def _validate_draft_batch_combination(
+    chunk_batch_size: int,
+    draft_model: object,
+) -> None:
+    _validate_chunk_batch_size(chunk_batch_size)
+    if chunk_batch_size > 1 and draft_model is not None:
+        raise ValueError(
+            "chunk_batch_size > 1 cannot be combined with draft_model; "
+            "speculative decoding is not batched."
+        )
+
+
 def _validate_batch_options(
     options: TranscribeOptions,
     *,
     draft_model: object,
 ) -> None:
-    if options.chunk_batch_size > 1 and draft_model is not None:
-        raise ValueError(
-            "chunk_batch_size > 1 cannot be combined with draft_model; "
-            "speculative decoding is not batched."
-        )
+    _validate_draft_batch_combination(options.chunk_batch_size, draft_model)
 
 
 def _clear_mlx_cache() -> None:
@@ -334,6 +342,7 @@ def transcribe_batch(
             strings. When a single string is given it applies to all audios.
             When a list is given it must have the same length as *audios*.
     """
+    _validate_draft_batch_combination(chunk_batch_size, draft_model)
     if not audios:
         return []
 

@@ -285,6 +285,8 @@ def generate_batch_with_info(
             )
         if config.temperature != 0.0:
             raise ValueError("Batch decoding currently supports greedy mode only.")
+    if len({config.eval_interval for config in configs}) != 1:
+        raise ValueError("Batch decoding requires the same eval_interval for every row.")
 
     seq_len = int(input_ids.shape[1])
     if prompt_lengths is None:

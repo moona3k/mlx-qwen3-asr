@@ -1035,6 +1035,14 @@ def test_chunk_batch_size_rejects_invalid_values(value):
         TranscribeOptions(chunk_batch_size=value)
 
 
+def test_transcribe_batch_empty_still_validates_batch_options():
+    assert transcribe_batch([]) == []
+    with pytest.raises(ValueError, match="chunk_batch_size"):
+        transcribe_batch([], chunk_batch_size=0)
+    with pytest.raises(ValueError, match="draft_model"):
+        transcribe_batch([], chunk_batch_size=2, draft_model="draft")
+
+
 def test_chunk_batch_size_rejects_draft_model_before_loading():
     with pytest.raises(ValueError, match="draft_model"):
         transcribe(
