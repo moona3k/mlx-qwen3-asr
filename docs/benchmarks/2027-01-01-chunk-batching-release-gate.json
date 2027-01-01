@@ -1,0 +1,104 @@
+{
+  "schema": 1,
+  "date": "2027-01-01",
+  "scope": "Release gate for optional offline chunk batching",
+  "repository": "https://github.com/moona3k/mlx-qwen3-asr",
+  "base_tag": "v0.4.4",
+  "base_commit": "41878a11cf338c59e13edc84bf4cb35f4b0f3ff6",
+  "branch": "feat/chunk-batch",
+  "tested_commit": "ce75cf27e9ee096788f98ad80e367548f0311921",
+  "worktree_clean": true,
+  "command": "RUN_REFERENCE_PARITY=1 python scripts/quality_gate.py --mode release",
+  "result": "PASS",
+  "passed": true,
+  "total_duration_sec": 563.8557613329976,
+  "environment": {
+    "host_chip": "Apple M4",
+    "cpu_cores": 10,
+    "unified_memory_bytes": 17179869184,
+    "os": "Darwin 27.3.0",
+    "macos_version": "27.3.1",
+    "machine": "arm64",
+    "python": "3.11.15",
+    "mlx": "0.33.0",
+    "torch": "2.16.0",
+    "qwen_asr": "0.0.6",
+    "transformers": "4.57.6",
+    "accelerate": "1.12.0",
+    "pytest": "9.2.0",
+    "ruff": "0.17.8",
+    "mypy": "2.5.0"
+  },
+  "steps": [
+    {
+      "name": "ruff",
+      "passed": true,
+      "returncode": 0,
+      "duration_sec": 0.4350472920013999
+    },
+    {
+      "name": "mypy",
+      "passed": true,
+      "returncode": 0,
+      "duration_sec": 1.6604359579978336
+    },
+    {
+      "name": "full pytest",
+      "passed": true,
+      "returncode": 0,
+      "duration_sec": 278.5215894590001,
+      "summary": "768 passed, 1 skipped",
+      "skip": "tests/test_diarization_live_integration.py requires RUN_DIARIZATION_LIVE_INTEGRATION=1",
+      "note": "RUN_REFERENCE_PARITY=1 was exported for the whole gate, so this full-suite run also executed the reference-parity test. With torch installed, the encoder reference test also ran instead of skipping."
+    },
+    {
+      "name": "dedicated reference parity",
+      "passed": true,
+      "returncode": 0,
+      "duration_sec": 13.576290208999126,
+      "summary": "1 passed"
+    },
+    {
+      "name": "LibriSpeech quality evaluation",
+      "passed": true,
+      "returncode": 0,
+      "duration_sec": 269.4731530829995
+    }
+  ],
+  "reference_parity": {
+    "test": "tests/test_reference_parity.py::test_greedy_token_parity_with_official_reference",
+    "reference": "official qwen_asr.Qwen3ASRModel on PyTorch CPU",
+    "candidate": "MLX generate() with the same input_ids and audio_features",
+    "model": "Qwen/Qwen3-ASR-0.6B",
+    "dtype": "float16",
+    "max_new_tokens": 64,
+    "fixture": "tests/fixtures/test_speech.wav",
+    "result": "PASS"
+  },
+  "librispeech_quality": {
+    "suite": "librispeech-v1",
+    "subset": "test-clean",
+    "sampling": "speaker_round_robin",
+    "samples": 20,
+    "unique_speakers": 20,
+    "model": "Qwen/Qwen3-ASR-0.6B",
+    "dtype": "float16",
+    "max_new_tokens": 256,
+    "wer": 0.020446096654275093,
+    "cer": 0.004051863857374392,
+    "fail_wer_above": 0.1,
+    "fail_cer_above": 0.06,
+    "mean_latency_sec": 0.5701797416999398,
+    "audio_duration_sec_total": 210.49,
+    "rtf": 0.054176420894098506,
+    "elapsed_sec": 269.2652641249988
+  },
+  "coverage": {
+    "fast_gate": true,
+    "official_reference_parity": true,
+    "librispeech_quality": true,
+    "chunk_batch_size_above_1": false,
+    "note": "The reference-parity test calls generate() on the default serial path and does not set chunk_batch_size above 1. This gate does not replace the serial-versus-batch comparisons in docs/benchmarks/2027-01-01-chunk-batching.json."
+  },
+  "sanitization": "Aggregate gate results only. Per-sample LibriSpeech text, downloaded audio, temporary environment paths, and raw logs are not included."
+}

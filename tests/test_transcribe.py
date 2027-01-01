@@ -13,7 +13,13 @@ import pytest
 
 from mlx_qwen3_asr.config import DEFAULT_MODEL_ID
 from mlx_qwen3_asr.forced_aligner import AlignedWord
-from mlx_qwen3_asr.transcribe import _to_audio_np, transcribe, transcribe_async, transcribe_batch
+from mlx_qwen3_asr.transcribe import (
+    TranscribeOptions,
+    _to_audio_np,
+    transcribe,
+    transcribe_async,
+    transcribe_batch,
+)
 
 
 class _DummyModel:
@@ -63,6 +69,47 @@ class _DummyTokenizerHolder:
 class _DummyAligner:
     def align(self, audio: np.ndarray, text: str, language: str):
         return [AlignedWord(text="hello", start_time=0.1, end_time=0.4)]
+
+
+class _BatchMarkerModel(_DummyModel):
+    def __init__(self):
+        self.audio_tower_calls = []
+
+    def audio_tower(self, mel: mx.array, feature_lens: mx.array):
+        self.audio_tower_calls.append(
+            (
+                tuple(mel.shape),
+                [int(value) for value in np.array(feature_lens).reshape(-1)],
+            )
+        )
+        batch_size = int(mel.shape[0])
+        markers = np.array(mel[:, 0, 0].astype(mx.float32))
+        token_counts = [int(round(float(marker))) + 1 for marker in markers]
+        feature_array = np.zeros((batch_size, max(token_counts), 2048), dtype=np.float32)
+        for row, marker in enumerate(markers):
+            feature_array[row, 0, 0] = float(marker)
+        return mx.array(feature_array), mx.array(token_counts, dtype=mx.int32)
+
+
+class _BatchMarkerTokenizer(_DummyTokenizer):
+    def build_prompt_tokens(
+        self, n_audio_tokens: int, language: str | None = None, context: str = "",
+    ) -> list[int]:
+        return [7] * n_audio_tokens + [8]
+
+    def decode(self, ids: list[int]) -> str:
+        languages = {1: "Chinese", 2: "English", 3: "Japanese", 4: "Chinese"}
+        token = ids[0] if ids else 0
+        return f"language {languages.get(token, 'Chinese')}<asr_text>text{token}"
+
+
+class _BatchRecordingAligner:
+    def __init__(self):
+        self.calls: list[tuple[int, str, str]] = []
+
+    def align(self, audio: np.ndarray, text: str, language: str):
+        self.calls.append((len(audio), text, language))
+        return [AlignedWord(text=text, start_time=0.1, end_time=0.4)]
 
 
 def test_transcribe_basic(monkeypatch):
@@ -980,6 +1027,387 @@ def test_transcribe_async_wrapper(monkeypatch):
 
     result = asyncio.run(transcribe_async(np.zeros(3200, dtype=np.float32)))
     assert result.text == "hello world"
+
+
+@pytest.mark.parametrize("value", [0, -1, True, False, 1.0, "2"])
+def test_chunk_batch_size_rejects_invalid_values(value):
+    with pytest.raises(ValueError, match="chunk_batch_size"):
+        TranscribeOptions(chunk_batch_size=value)
+
+
+def test_transcribe_batch_empty_still_validates_batch_options():
+    assert transcribe_batch([]) == []
+    with pytest.raises(ValueError, match="chunk_batch_size"):
+        transcribe_batch([], chunk_batch_size=0)
+    with pytest.raises(ValueError, match="draft_model"):
+        transcribe_batch([], chunk_batch_size=2, draft_model="draft")
+
+
+def test_chunk_batch_size_rejects_draft_model_before_loading(monkeypatch):
+    tmod = importlib.import_module("mlx_qwen3_asr.transcribe")
+
+    def fail_if_loaded(*args, **kwargs):
+        raise AssertionError("batch options must be validated before loading")
+
+    monkeypatch.setattr(tmod, "_resolve_runtime_options", fail_if_loaded)
+    monkeypatch.setattr(tmod, "_resolve_model_components", fail_if_loaded)
+    with pytest.raises(ValueError, match="draft_model"):
+        transcribe(
+            np.zeros(3200, dtype=np.float32),
+            draft_model="Qwen/Qwen3-ASR-0.6B",
+            chunk_batch_size=2,
+        )
+
+
+def test_transcribe_batches_chunks_restores_order_and_progress(monkeypatch):
+    tmod = importlib.import_module("mlx_qwen3_asr.transcribe")
+    gmod = importlib.import_module("mlx_qwen3_asr.generate")
+    model = _BatchMarkerModel()
+    tokenizer = _BatchMarkerTokenizer("repo/a")
+    aligner = _BatchRecordingAligner()
+    clear_calls = []
+
+    class _Holder:
+        @staticmethod
+        def get(model_path: str):
+            return tokenizer
+
+    durations = [12, 9, 10, 11]
+    markers = [2, 3, 4, 1]
+    chunks = []
+    offset = 0.0
+    for duration, marker in zip(durations, markers, strict=True):
+        samples = duration * tmod.SAMPLE_RATE
+        chunks.append((np.full(samples, marker, dtype=np.float32), offset))
+        offset += duration
+
+    feature_lengths = []
+
+    def fake_features(audio):
+        feature_lengths.append(len(audio))
+        marker = float(audio[0])
+        frames = 100 + int(marker)
+        return (
+            mx.full((1, 128, frames), marker, dtype=mx.float32),
+            mx.array([frames], dtype=mx.int32),
+        )
+
+    batches = []
+
+    def fake_generate_batch(**kwargs):
+        audio = np.array(kwargs["audio_features"], dtype=np.float32)
+        configs = kwargs["configs"]
+        row_markers = [
+            int(round(float(audio[row, 0, 0]))) for row in range(audio.shape[0])
+        ]
+        batches.append(
+            (
+                tuple(kwargs["input_ids"].shape),
+                tuple(kwargs["position_ids"].shape),
+                row_markers,
+                [config.max_new_tokens for config in configs],
+                kwargs["prompt_lengths"],
+            )
+        )
+        return [
+            gmod.GenerationResult(
+                tokens=[row_markers[row]],
+                finish_reason=gmod.FINISH_REASON_EOS,
+                generated_tokens=1,
+                max_new_tokens=configs[row].max_new_tokens,
+            )
+            for row in range(audio.shape[0])
+        ]
+
+    monkeypatch.setattr(tmod, "_TokenizerHolder", _Holder)
+    monkeypatch.setattr(tmod, "compute_features", fake_features)
+    monkeypatch.setattr(tmod, "split_audio_into_chunks", lambda audio, sr: chunks)
+    monkeypatch.setattr(tmod, "generate_batch", fake_generate_batch)
+    monkeypatch.setattr(tmod, "_clear_mlx_cache", lambda: clear_calls.append("clear"))
+
+    events = []
+    result = transcribe(
+        np.zeros(sum(durations) * tmod.SAMPLE_RATE, dtype=np.float32),
+        model=model,
+        return_timestamps=True,
+        forced_aligner=aligner,
+        return_chunks=True,
+        chunk_batch_size=2,
+        on_progress=events.append,
+    )
+
+    assert feature_lengths == [144000, 160000, 192000, 176000]
+    assert model.audio_tower_calls == [
+        ((2, 128, 104), [103, 104]),
+        ((2, 128, 102), [102, 101]),
+    ]
+    assert batches == [
+        ((2, 6), (2, 3, 6), [3, 4], [140, 152], [5, 6]),
+        ((2, 4), (2, 3, 4), [2, 1], [176, 164], [4, 3]),
+    ]
+    assert aligner.calls == [
+        (144000, "text3", "Japanese"),
+        (160000, "text4", "Chinese"),
+        (192000, "text2", "English"),
+        (176000, "text1", "Chinese"),
+    ]
+    assert clear_calls == ["clear", "clear"]
+    assert result.language == "English"
+    assert result.text == "text2 text3 text4 text1"
+    assert result.chunks is not None
+    assert [item["text"] for item in result.chunks] == [
+        "text2",
+        "text3",
+        "text4",
+        "text1",
+    ]
+    assert [item["chunk_index"] for item in result.chunks] == [0, 1, 2, 3]
+    assert [item["start"] for item in result.chunks] == [0.0, 12.0, 21.0, 31.0]
+    assert [item["end"] for item in result.chunks] == [12.0, 21.0, 31.0, 42.0]
+    assert result.segments is not None
+    assert [item["text"] for item in result.segments] == [
+        "text2",
+        "text3",
+        "text4",
+        "text1",
+    ]
+    assert [item["start"] for item in result.segments] == [0.1, 12.1, 21.1, 31.1]
+    assert [item["end"] for item in result.segments] == [0.4, 12.4, 21.4, 31.4]
+
+    started = [event for event in events if event["event"] == "chunk_started"]
+    completed = [event for event in events if event["event"] == "chunk_completed"]
+    assert [event["chunk_index"] for event in started] == [2, 3, 1, 4]
+    assert [event["chunk_index"] for event in completed] == [2, 3, 1, 4]
+    assert [event["processed_audio_sec"] for event in completed] == [
+        9.0,
+        19.0,
+        31.0,
+        42.0,
+    ]
+    progress = [event["progress"] for event in completed]
+    assert progress == pytest.approx([9 / 42, 19 / 42, 31 / 42, 1.0])
+    assert events[-1]["event"] == "completed"
+    assert events[-1]["progress"] == 1.0
+
+
+def test_transcribe_batch_odd_tail_uses_smaller_group(monkeypatch):
+    tmod = importlib.import_module("mlx_qwen3_asr.transcribe")
+    gmod = importlib.import_module("mlx_qwen3_asr.generate")
+    model = _BatchMarkerModel()
+    tokenizer = _BatchMarkerTokenizer("repo/a")
+
+    class _Holder:
+        @staticmethod
+        def get(model_path: str):
+            return tokenizer
+
+    def fake_features(audio):
+        marker = float(audio[0])
+        return (
+            mx.full((1, 128, 100), marker, dtype=mx.float32),
+            mx.array([100], dtype=mx.int32),
+        )
+
+    batch_sizes = []
+
+    def fake_generate_batch(**kwargs):
+        audio = np.array(kwargs["audio_features"], dtype=np.float32)
+        batch_sizes.append(audio.shape[0])
+        markers = [
+            int(round(float(audio[row, 0, 0]))) for row in range(audio.shape[0])
+        ]
+        return [
+            gmod.GenerationResult(
+                tokens=[markers[row]],
+                finish_reason=gmod.FINISH_REASON_EOS,
+                generated_tokens=1,
+                max_new_tokens=kwargs["configs"][row].max_new_tokens,
+            )
+            for row in range(audio.shape[0])
+        ]
+
+    chunks = [
+        (np.full(tmod.SAMPLE_RATE, 2, dtype=np.float32), 0.0),
+        (np.full(2 * tmod.SAMPLE_RATE, 3, dtype=np.float32), 1.0),
+        (np.full(3 * tmod.SAMPLE_RATE, 4, dtype=np.float32), 3.0),
+    ]
+    monkeypatch.setattr(tmod, "_TokenizerHolder", _Holder)
+    monkeypatch.setattr(tmod, "compute_features", fake_features)
+    monkeypatch.setattr(tmod, "split_audio_into_chunks", lambda audio, sr: chunks)
+    monkeypatch.setattr(tmod, "generate_batch", fake_generate_batch)
+
+    result = transcribe(
+        np.zeros(6 * tmod.SAMPLE_RATE, dtype=np.float32),
+        model=model,
+        chunk_batch_size=2,
+    )
+
+    assert batch_sizes == [2, 1]
+    assert result.text == "text2 text3 text4"
+
+
+def test_transcribe_batch_diarize_aligns_without_timestamps(monkeypatch):
+    tmod = importlib.import_module("mlx_qwen3_asr.transcribe")
+    gmod = importlib.import_module("mlx_qwen3_asr.generate")
+    model = _BatchMarkerModel()
+    tokenizer = _BatchMarkerTokenizer("repo/a")
+    aligner = _BatchRecordingAligner()
+
+    class _Holder:
+        @staticmethod
+        def get(model_path: str):
+            return tokenizer
+
+    def fake_features(audio):
+        marker = float(audio[0])
+        frames = 100 + int(marker)
+        return (
+            mx.full((1, 128, frames), marker, dtype=mx.float32),
+            mx.array([frames], dtype=mx.int32),
+        )
+
+    def fake_generate_batch(**kwargs):
+        audio = np.array(kwargs["audio_features"], dtype=np.float32)
+        markers = [
+            int(round(float(audio[row, 0, 0]))) for row in range(audio.shape[0])
+        ]
+        return [
+            gmod.GenerationResult(
+                tokens=[markers[row]],
+                finish_reason=gmod.FINISH_REASON_EOS,
+                generated_tokens=1,
+                max_new_tokens=kwargs["configs"][row].max_new_tokens,
+            )
+            for row in range(audio.shape[0])
+        ]
+
+    chunks = [
+        (np.full(tmod.SAMPLE_RATE, 1, dtype=np.float32), 0.0),
+        (np.full(tmod.SAMPLE_RATE, 2, dtype=np.float32), 1.0),
+    ]
+    monkeypatch.setattr(tmod, "_TokenizerHolder", _Holder)
+    monkeypatch.setattr(tmod, "compute_features", fake_features)
+    monkeypatch.setattr(tmod, "split_audio_into_chunks", lambda audio, sr: chunks)
+    monkeypatch.setattr(tmod, "generate_batch", fake_generate_batch)
+    monkeypatch.setattr(
+        tmod,
+        "infer_speaker_turns",
+        lambda audio, sr, config: [
+            {"speaker": "SPEAKER_00", "start": 0.0, "end": 2.0}
+        ],
+    )
+
+    result = transcribe(
+        np.zeros(2 * tmod.SAMPLE_RATE, dtype=np.float32),
+        model=model,
+        diarize=True,
+        forced_aligner=aligner,
+        chunk_batch_size=2,
+    )
+
+    assert aligner.calls == [
+        (tmod.SAMPLE_RATE, "text1", "Chinese"),
+        (tmod.SAMPLE_RATE, "text2", "English"),
+    ]
+    assert result.segments is None
+    assert result.speaker_segments is not None
+    assert result.speaker_segments[0]["speaker"] == "SPEAKER_00"
+    assert result.speaker_segments[0]["text"] == "text1text2"
+
+
+def test_transcribe_batch_aggregates_mixed_finish_reasons(monkeypatch):
+    tmod = importlib.import_module("mlx_qwen3_asr.transcribe")
+    gmod = importlib.import_module("mlx_qwen3_asr.generate")
+    model = _BatchMarkerModel()
+    tokenizer = _BatchMarkerTokenizer("repo/a")
+
+    class _Holder:
+        @staticmethod
+        def get(model_path: str):
+            return tokenizer
+
+    def fake_features(audio):
+        marker = float(audio[0])
+        frames = 100 + int(marker)
+        return (
+            mx.full((1, 128, frames), marker, dtype=mx.float32),
+            mx.array([frames], dtype=mx.int32),
+        )
+
+    def fake_generate_batch(**kwargs):
+        audio = np.array(kwargs["audio_features"], dtype=np.float32)
+        markers = [
+            int(round(float(audio[row, 0, 0]))) for row in range(audio.shape[0])
+        ]
+        return [
+            gmod.GenerationResult(
+                tokens=[markers[row]],
+                finish_reason=(
+                    gmod.FINISH_REASON_LENGTH
+                    if markers[row] == 2
+                    else gmod.FINISH_REASON_EOS
+                ),
+                generated_tokens=1,
+                max_new_tokens=1,
+            )
+            for row in range(audio.shape[0])
+        ]
+
+    chunks = [
+        (np.full(tmod.SAMPLE_RATE, 1, dtype=np.float32), 0.0),
+        (np.full(tmod.SAMPLE_RATE, 2, dtype=np.float32), 1.0),
+        (np.full(tmod.SAMPLE_RATE, 3, dtype=np.float32), 2.0),
+    ]
+    monkeypatch.setattr(tmod, "_TokenizerHolder", _Holder)
+    monkeypatch.setattr(tmod, "compute_features", fake_features)
+    monkeypatch.setattr(tmod, "split_audio_into_chunks", lambda audio, sr: chunks)
+    monkeypatch.setattr(tmod, "generate_batch", fake_generate_batch)
+
+    result = transcribe(
+        np.zeros(3 * tmod.SAMPLE_RATE, dtype=np.float32),
+        model=model,
+        max_new_tokens=1,
+        return_chunks=True,
+        chunk_batch_size=2,
+    )
+
+    assert result.finish_reason == gmod.FINISH_REASON_LENGTH
+    assert result.truncated is True
+    assert result.chunks is not None
+    assert [item["finish_reason"] for item in result.chunks] == [
+        gmod.FINISH_REASON_EOS,
+        gmod.FINISH_REASON_LENGTH,
+        gmod.FINISH_REASON_EOS,
+    ]
+    assert [item["truncated"] for item in result.chunks] == [False, True, False]
+
+
+def test_transcribe_batch_forwards_chunk_batch_size(monkeypatch):
+    tmod = importlib.import_module("mlx_qwen3_asr.transcribe")
+    tokenizer = _BatchMarkerTokenizer("repo/a")
+
+    class _Holder:
+        @staticmethod
+        def get(model_path: str):
+            return tokenizer
+
+    seen = []
+
+    def fake_loaded(**kwargs):
+        seen.append(kwargs["options"].chunk_batch_size)
+        return tmod.TranscriptionResult(text="ok", language="English")
+
+    monkeypatch.setattr(tmod, "_TokenizerHolder", _Holder)
+    monkeypatch.setattr(tmod, "_transcribe_loaded_components", fake_loaded)
+
+    results = transcribe_batch(
+        [np.zeros(160, dtype=np.float32)],
+        model=_BatchMarkerModel(),
+        chunk_batch_size=3,
+    )
+
+    assert len(results) == 1
+    assert seen == [3]
 
 
 def test_every_public_entry_point_exposes_all_transcribe_options():

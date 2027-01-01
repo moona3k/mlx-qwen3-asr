@@ -538,6 +538,9 @@ All benchmark artifacts are committed under `docs/benchmarks/`. Key files:
 
 | Artifact | Description |
 |---|---|
+| `2027-01-01-chunk-batching.md` | Optional offline chunk batching: Chinese (including full audio) and Japanese latency, memory, and quality |
+| `2027-01-01-chunk-batching.json` | Sanitized aggregate timings, memory, token totals, and comparison counts for that run |
+| `2027-01-01-chunk-batching-release-gate.json` | Release-gate pass at `ce75cf2`: tests, official reference parity, and LibriSpeech metrics |
 | `2026-09-07-quality-matrix-refresh.md` | v0.4.0 quality + latency refresh (commands and tables) |
 | `2026-09-07-quant-matrix-test-{clean,other}-speaker100.md` | v0.4.0 quantization quality |
 | `2026-09-07-latency-*.json` | v0.4.0 idle-machine latency runs |

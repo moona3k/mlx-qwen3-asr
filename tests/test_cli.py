@@ -641,3 +641,77 @@ def test_cli_diarize_preflight_uses_the_requested_device(monkeypatch):
     cli._preflight_diarization_runtime("cpu")  # noqa: SLF001
 
     assert seen["device"] == "cpu"
+
+
+def test_cli_offline_forwards_chunk_batch_size(monkeypatch, tmp_path):
+    cli = __import__("mlx_qwen3_asr.cli", fromlist=["main"])
+    transcribe_mod = importlib.import_module("mlx_qwen3_asr.transcribe")
+    writers_mod = importlib.import_module("mlx_qwen3_asr.writers")
+    audio_path = tmp_path / "audio.wav"
+    audio_path.write_bytes(b"RIFF")
+    calls = {}
+
+    class _DummyResult:
+        text = "offline text"
+        language = "English"
+        segments = None
+        chunks = [{"start": 0.0, "end": 1.0}]
+
+    def _fake_transcribe(**kwargs):  # noqa: ANN003
+        calls.update(kwargs)
+        return _DummyResult()
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "mlx-qwen3-asr",
+            "--chunk-batch-size",
+            "4",
+            str(audio_path),
+        ],
+    )
+    monkeypatch.setattr(transcribe_mod, "transcribe", _fake_transcribe)
+    monkeypatch.setattr(writers_mod, "get_writer", lambda fmt: (lambda result, out: None))
+
+    cli.main()
+
+    assert calls["chunk_batch_size"] == 4
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["--streaming", "--chunk-batch-size", "2", "dummy.wav"], "only supported for offline"),
+        (["--mic", "--chunk-batch-size", "2"], "only supported for offline"),
+        (
+            ["--chunk-batch-size", "2", "--draft-model", "draft", "dummy.wav"],
+            "cannot be combined with --draft-model",
+        ),
+        (["--chunk-batch-size", "0", "dummy.wav"], "--chunk-batch-size must be >= 1"),
+    ],
+)
+def test_cli_rejects_invalid_chunk_batch_size(monkeypatch, capsys, argv, message):
+    cli = __import__("mlx_qwen3_asr.cli", fromlist=["main"])
+    monkeypatch.setattr(sys, "argv", ["mlx-qwen3-asr", *argv])
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+
+    assert exc.value.code == 1
+    assert message in capsys.readouterr().err
+
+
+def test_cli_rejects_non_integer_chunk_batch_size(monkeypatch, capsys):
+    cli = __import__("mlx_qwen3_asr.cli", fromlist=["main"])
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["mlx-qwen3-asr", "--chunk-batch-size", "two", "dummy.wav"],
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+
+    assert exc.value.code == 2
+    assert "invalid int value" in capsys.readouterr().err

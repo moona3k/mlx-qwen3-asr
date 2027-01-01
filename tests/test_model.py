@@ -11,6 +11,11 @@ import pytest
 
 import mlx_qwen3_asr.encoder as encoder_module
 from mlx_qwen3_asr.config import AudioEncoderConfig, Qwen3ASRConfig, TextDecoderConfig
+from mlx_qwen3_asr.generate import (
+    GenerationConfig,
+    generate_batch_with_info,
+    generate_with_info,
+)
 from mlx_qwen3_asr.model import (
     AudioAttention,
     AudioEncoder,
@@ -761,6 +766,246 @@ class TestThreadPortability:
 
         assert audio_shape[0] == 1 and audio_shape[2] == cfg.audio_config.output_dim
         assert logits_shape == (1, 3, cfg.text_config.vocab_size)
+
+
+class TestBatchedDecoder:
+    def test_padded_batch_multi_step_matches_single_rows(self):
+        cfg = _tiny_asr_config()
+        cfg.text_config.head_dim = 128
+        model = Qwen3ASRModel(cfg)
+        hidden_size = cfg.text_config.hidden_size
+        prompt_rows = [
+            [3, 4, 5, 6],
+            [3, 7, 8, 9, 10, 11, 12],
+            [13, 14, 15],
+        ]
+        budgets = [8, 11, 6]
+        max_len = max(len(row) for row in prompt_rows)
+        input_np = np.zeros((3, max_len), dtype=np.int32)
+        positions_np = np.zeros((3, 3, max_len), dtype=np.int32)
+        for row_index, tokens in enumerate(prompt_rows):
+            input_np[row_index, : len(tokens)] = tokens
+            positions_np[row_index, :, : len(tokens)] = np.arange(
+                len(tokens), dtype=np.int32
+            )[None, :]
+        audio_features = mx.zeros((3, 1, hidden_size))
+
+        batch_results = generate_batch_with_info(
+            model=model,
+            input_ids=mx.array(input_np),
+            audio_features=audio_features,
+            position_ids=mx.array(positions_np),
+            configs=[
+                GenerationConfig(max_new_tokens=budget, eos_token_ids=[999])
+                for budget in budgets
+            ],
+            prompt_lengths=[len(row) for row in prompt_rows],
+        )
+
+        for row_index, (tokens, budget) in enumerate(
+            zip(prompt_rows, budgets, strict=True)
+        ):
+            serial = generate_with_info(
+                model=model,
+                input_ids=mx.array([tokens], dtype=mx.int32),
+                audio_features=audio_features[row_index : row_index + 1],
+                position_ids=mx.array(
+                    positions_np[row_index : row_index + 1, :, : len(tokens)]
+                ),
+                config=GenerationConfig(
+                    max_new_tokens=budget, eos_token_ids=[999]
+                ),
+            )
+            assert batch_results[row_index].tokens == serial.tokens
+            assert batch_results[row_index].finish_reason == serial.finish_reason
+            assert batch_results[row_index].generated_tokens == serial.generated_tokens
+
+    def test_audio_placeholders_and_gqa_match_single_rows(self):
+        mx.random.seed(20270101)
+        cfg = _tiny_asr_config()
+        cfg.text_config.head_dim = 128
+        cfg.text_config.num_attention_heads = 4
+        cfg.text_config.num_key_value_heads = 2
+        cfg.audio_token_id = 5
+        model = Qwen3ASRModel(cfg)
+        hidden_size = cfg.text_config.hidden_size
+        prompt_rows = [
+            [3, 5, 5, 5, 4],
+            [8, 5, 5, 5, 5, 5, 9, 10],
+            [3, 5, 4],
+        ]
+        budgets = [3, 5, 2]
+        max_len = max(len(row) for row in prompt_rows)
+        input_np = np.zeros((3, max_len), dtype=np.int32)
+        positions_np = np.zeros((3, 3, max_len), dtype=np.int32)
+        for row_index, tokens in enumerate(prompt_rows):
+            input_np[row_index, : len(tokens)] = tokens
+            positions_np[row_index, :, : len(tokens)] = np.arange(
+                len(tokens), dtype=np.int32
+            )[None, :]
+        audio_features = mx.random.normal((3, 5, hidden_size))
+
+        batch_results = generate_batch_with_info(
+            model=model,
+            input_ids=mx.array(input_np),
+            audio_features=audio_features,
+            position_ids=mx.array(positions_np),
+            configs=[
+                GenerationConfig(max_new_tokens=budget, eos_token_ids=[999])
+                for budget in budgets
+            ],
+            prompt_lengths=[len(row) for row in prompt_rows],
+        )
+
+        for row_index, (tokens, budget) in enumerate(
+            zip(prompt_rows, budgets, strict=True)
+        ):
+            audio_count = tokens.count(cfg.audio_token_id)
+            serial = generate_with_info(
+                model=model,
+                input_ids=mx.array([tokens], dtype=mx.int32),
+                audio_features=audio_features[
+                    row_index : row_index + 1, :audio_count
+                ],
+                position_ids=mx.array(
+                    positions_np[row_index : row_index + 1, :, : len(tokens)]
+                ),
+                config=GenerationConfig(
+                    max_new_tokens=budget, eos_token_ids=[999]
+                ),
+            )
+            assert batch_results[row_index].tokens == serial.tokens
+            assert batch_results[row_index].finish_reason == serial.finish_reason
+            assert batch_results[row_index].generated_tokens == serial.generated_tokens
+
+    def test_padded_prefill_and_masked_step_match_single_row(self):
+        cfg = _tiny_asr_config()
+        cfg.text_config.head_dim = 128
+        model = Qwen3ASRModel(cfg)
+        hidden_size = cfg.text_config.hidden_size
+        input_ids = mx.array(
+            [[3, 4, 5, 6, 0, 0], [3, 4, 5, 6, 7, 8]], dtype=mx.int32
+        )
+        positions_np = np.zeros((2, 3, 6), dtype=np.int32)
+        positions_np[0, :, :4] = np.arange(4, dtype=np.int32)[None, :]
+        positions_np[1, :, :] = np.arange(6, dtype=np.int32)[None, :]
+        position_ids = mx.array(positions_np)
+        audio_features = mx.zeros((2, 1, hidden_size))
+
+        batch_cache = model.create_cache(max_seq_len=8)
+        batch_logits = model.prefill(
+            input_ids=input_ids,
+            audio_features=audio_features,
+            position_ids=position_ids,
+            cache=batch_cache,
+            last_token_indices=mx.array([3, 5], dtype=mx.int32),
+        )
+        mx.eval(batch_logits)
+        batch_logits_np = np.array(batch_logits, dtype=np.float32)
+        for row, length in ((0, 4), (1, 6)):
+            single_cache = model.create_cache(max_seq_len=8)
+            single_logits = model.prefill(
+                input_ids=input_ids[row : row + 1, :length],
+                audio_features=audio_features[row : row + 1],
+                position_ids=position_ids[row : row + 1, :, :length],
+                cache=single_cache,
+            )
+            mx.eval(single_logits)
+            np.testing.assert_allclose(
+                batch_logits_np[row : row + 1],
+                np.array(single_logits, dtype=np.float32),
+                atol=1e-4,
+                rtol=1e-4,
+            )
+
+        next_ids = mx.array([[9], [10]], dtype=mx.int32)
+        next_positions = mx.array(
+            [[[4], [4], [4]], [[6], [6], [6]]], dtype=mx.int32
+        )
+        mask_np = np.zeros((2, 1, 1, 6), dtype=np.float32)
+        mask_np[0, :, :, 4:] = -1e9
+        step_mask = np.concatenate(
+            [mask_np, np.zeros((2, 1, 1, 1), dtype=np.float32)], axis=-1
+        )
+        batch_step = model.step(
+            next_ids,
+            next_positions,
+            cache=batch_cache,
+            attention_mask=mx.array(step_mask),
+        )
+        mx.eval(batch_step)
+        batch_step_np = np.array(batch_step, dtype=np.float32)
+        for row, length, next_position in ((0, 4, 4), (1, 6, 6)):
+            single_cache = model.create_cache(max_seq_len=8)
+            model.prefill(
+                input_ids=input_ids[row : row + 1, :length],
+                audio_features=audio_features[row : row + 1],
+                position_ids=position_ids[row : row + 1, :, :length],
+                cache=single_cache,
+            )
+            single_step = model.step(
+                next_ids[row : row + 1],
+                mx.full((1, 3, 1), next_position, dtype=mx.int32),
+                cache=single_cache,
+            )
+            mx.eval(single_step)
+            np.testing.assert_allclose(
+                batch_step_np[row : row + 1],
+                np.array(single_step, dtype=np.float32),
+                atol=1e-4,
+                rtol=1e-4,
+            )
+
+    def test_batched_forward_and_step_match_single_row(self):
+        cfg = _tiny_asr_config()
+        cfg.text_config.head_dim = 128
+        model = Qwen3ASRModel(cfg)
+        input_ids = mx.array([[3, 4, 5, 6, 7, 8], [9, 10, 11, 12, 13, 14]], dtype=mx.int32)
+        position_ids = mx.full((2, 3, 6), 0, dtype=mx.int32)
+        position_ids[:, :, 1:] = mx.arange(1, 6, dtype=mx.int32)[None, None, :]
+
+        batch_logits = model(input_ids, position_ids=position_ids)
+        mx.eval(batch_logits)
+        batch_logits_np = np.array(batch_logits, dtype=np.float32)
+        for row in range(2):
+            single_logits = model(
+                input_ids[row : row + 1],
+                position_ids=position_ids[row : row + 1],
+            )
+            mx.eval(single_logits)
+            np.testing.assert_allclose(
+                batch_logits_np[row : row + 1],
+                np.array(single_logits, dtype=np.float32),
+                atol=1e-4,
+                rtol=1e-4,
+            )
+
+        next_ids = mx.array([[15], [16]], dtype=mx.int32)
+        next_positions = mx.full((2, 3, 1), 6, dtype=mx.int32)
+        batch_cache = model.create_cache(max_seq_len=8)
+        model(input_ids, position_ids=position_ids, cache=batch_cache)
+        batch_step = model.step(next_ids, next_positions, cache=batch_cache)
+        mx.eval(batch_step)
+        batch_step_np = np.array(batch_step, dtype=np.float32)
+        for row in range(2):
+            single_cache = model.create_cache(max_seq_len=8)
+            model(
+                input_ids[row : row + 1],
+                position_ids=position_ids[row : row + 1],
+                cache=single_cache,
+            )
+            single_step = model.step(
+                next_ids[row : row + 1],
+                next_positions[row : row + 1],
+                cache=single_cache,
+            )
+            mx.eval(single_step)
+            np.testing.assert_allclose(
+                batch_step_np[row : row + 1],
+                np.array(single_step, dtype=np.float32),
+                atol=1e-4,
+                rtol=1e-4,
+            )
 
 
 # ---------------------------------------------------------------------------

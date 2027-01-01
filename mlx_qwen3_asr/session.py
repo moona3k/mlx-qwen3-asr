@@ -26,6 +26,7 @@ from .transcribe import (
     _resolve_runtime_options,
     _to_audio_np,
     _transcribe_loaded_components,
+    _validate_batch_options,
 )
 
 
@@ -82,6 +83,7 @@ class Session:
         return_chunks: bool = False,
         forced_aligner: Optional[Union[str, ForcedAligner]] = None,
         max_new_tokens: Optional[int] = None,
+        chunk_batch_size: int = 1,
         num_draft_tokens: int = 4,
         verbose: bool = False,
         on_progress: Optional[ProgressCallback] = None,
@@ -100,10 +102,12 @@ class Session:
             forced_aligner=forced_aligner,
             dtype=self.dtype,
             max_new_tokens=max_new_tokens,
+            chunk_batch_size=chunk_batch_size,
             num_draft_tokens=num_draft_tokens,
             verbose=verbose,
             on_progress=on_progress,
         )
+        _validate_batch_options(options, draft_model=draft_model)
         aligner, diarization_config = _resolve_runtime_options(options)
         draft_model_obj = _resolve_draft_model(
             draft_model=draft_model,

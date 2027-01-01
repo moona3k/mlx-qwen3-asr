@@ -4,6 +4,7 @@ import asyncio
 
 import mlx.core as mx
 import numpy as np
+import pytest
 
 import mlx_qwen3_asr.session as sessmod
 from mlx_qwen3_asr.transcribe import TranscriptionResult
@@ -121,6 +122,28 @@ def test_session_transcribe_forwards_context(monkeypatch):
 
     assert out.text == "ok"
     assert calls["context"] == "交易 停滞"
+
+
+def test_session_transcribe_forwards_chunk_batch_size(monkeypatch):
+    calls: dict = {}
+    session = _stub_session(monkeypatch, calls, draft=None)
+
+    out = session.transcribe(np.zeros(160, dtype=np.float32), chunk_batch_size=4)
+
+    assert out.text == "ok"
+    assert calls["chunk_batch_size"] == 4
+
+
+def test_session_transcribe_rejects_chunk_batch_size_with_draft(monkeypatch):
+    calls: dict = {}
+    session = _stub_session(monkeypatch, calls)
+
+    with pytest.raises(ValueError, match="draft_model"):
+        session.transcribe(
+            np.zeros(160, dtype=np.float32),
+            chunk_batch_size=2,
+            draft_model="repo/draft",
+        )
 
 
 def test_session_with_preloaded_model_requires_tokenizer_metadata():

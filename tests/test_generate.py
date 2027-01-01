@@ -14,6 +14,7 @@ from mlx_qwen3_asr.generate import (
     _detect_repetition,
     _sample,
     generate,
+    generate_batch_with_info,
     generate_speculative,
     generate_with_info,
     resolve_max_new_tokens,
@@ -381,6 +382,267 @@ class TestGenerate:
                 audio_features=mx.zeros((1, 2, 4)),
                 position_ids=mx.zeros((1, 3, 3), dtype=mx.int32),
                 config=GenerationConfig(max_new_tokens=-1, temperature=0.0),
+            )
+
+
+def _one_hot_logits(tokens: list[int], vocab_size: int = 8) -> mx.array:
+    arr = np.zeros((len(tokens), 1, vocab_size), dtype=np.float32)
+    for row, token in enumerate(tokens):
+        arr[row, 0, token] = 1.0
+    return mx.array(arr)
+
+
+class _BatchDecodeModel:
+    def __init__(self, first_tokens: list[int], step_tokens: list[list[int]]):
+        self.first_tokens = first_tokens
+        self.step_tokens = step_tokens
+        self.max_seq_len: int | None = None
+        self.prefill_shapes: list[tuple[tuple[int, ...], ...]] = []
+        self.last_token_indices: list[list[int] | None] = []
+        self.step_inputs: list[list[int]] = []
+        self.step_positions: list[list[list[int]]] = []
+        self.attention_masks: list[list[list[float]] | None] = []
+
+    def create_cache(self, max_seq_len=None):  # noqa: ANN001
+        self.max_seq_len = max_seq_len
+        return object()
+
+    def prefill(  # noqa: ANN001
+        self,
+        input_ids,
+        audio_features,
+        position_ids,
+        cache,
+        *,
+        last_token_indices=None,
+    ):
+        self.prefill_shapes.append(
+            (
+                tuple(input_ids.shape),
+                tuple(audio_features.shape),
+                tuple(position_ids.shape),
+            )
+        )
+        self.last_token_indices.append(
+            None
+            if last_token_indices is None
+            else np.array(last_token_indices).reshape(-1).tolist()
+        )
+        return _one_hot_logits(self.first_tokens)
+
+    def step(  # noqa: ANN001,E501
+        self,
+        input_ids,
+        position_ids,
+        cache,
+        *,
+        validate_input_ids=True,
+        attention_mask=None,
+    ):
+        self.step_inputs.append(np.array(input_ids).reshape(-1).tolist())
+        batch_size = int(input_ids.shape[0])
+        self.step_positions.append(
+            np.array(position_ids).reshape(batch_size, 3).tolist()
+        )
+        self.attention_masks.append(
+            None
+            if attention_mask is None
+            else np.array(attention_mask).reshape(batch_size, -1).tolist()
+        )
+        return _one_hot_logits(self.step_tokens[len(self.step_inputs) - 1])
+
+
+class TestGenerateBatch:
+    """Test per-row greedy decoding and stop semantics for batches."""
+
+    def test_rows_keep_independent_eos_and_length_stops(self):
+        model = _BatchDecodeModel(first_tokens=[1, 3], step_tokens=[[2, 3]])
+        results = generate_batch_with_info(
+            model=model,
+            input_ids=mx.zeros((2, 5), dtype=mx.int32),
+            audio_features=mx.zeros((2, 7, 4)),
+            position_ids=mx.zeros((2, 3, 5), dtype=mx.int32),
+            configs=[
+                GenerationConfig(max_new_tokens=4, eos_token_ids=[2]),
+                GenerationConfig(max_new_tokens=2, eos_token_ids=[2]),
+            ],
+        )
+
+        assert [result.tokens for result in results] == [[1], [3, 3]]
+        assert [result.finish_reason for result in results] == [
+            FINISH_REASON_EOS,
+            FINISH_REASON_LENGTH,
+        ]
+        assert [result.generated_tokens for result in results] == [1, 2]
+        assert [result.truncated for result in results] == [False, True]
+        assert [result.max_new_tokens for result in results] == [4, 2]
+        assert model.max_seq_len == 9
+        assert model.prefill_shapes == [((2, 5), (2, 7, 4), (2, 3, 5))]
+        assert model.step_inputs == [[1, 3]]
+
+    def test_rows_keep_independent_eos_sets(self):
+        model = _BatchDecodeModel(first_tokens=[5, 5], step_tokens=[[5, 5]])
+        results = generate_batch_with_info(
+            model=model,
+            input_ids=mx.zeros((2, 5), dtype=mx.int32),
+            audio_features=mx.zeros((2, 7, 4)),
+            position_ids=mx.zeros((2, 3, 5), dtype=mx.int32),
+            configs=[
+                GenerationConfig(max_new_tokens=2, eos_token_ids=[5]),
+                GenerationConfig(max_new_tokens=2, eos_token_ids=[6]),
+            ],
+        )
+
+        assert [result.tokens for result in results] == [[], [5, 5]]
+        assert [result.finish_reason for result in results] == [
+            FINISH_REASON_EOS,
+            FINISH_REASON_LENGTH,
+        ]
+        assert [result.generated_tokens for result in results] == [0, 2]
+        assert model.step_inputs == [[5, 5]]
+
+    def test_all_zero_budgets_skip_the_model(self):
+        model = _BatchDecodeModel(first_tokens=[1, 2], step_tokens=[])
+        results = generate_batch_with_info(
+            model=model,
+            input_ids=mx.zeros((2, 5), dtype=mx.int32),
+            audio_features=mx.zeros((2, 7, 4)),
+            position_ids=mx.zeros((2, 3, 5), dtype=mx.int32),
+            configs=[GenerationConfig(max_new_tokens=0) for _ in range(2)],
+        )
+
+        assert [result.tokens for result in results] == [[], []]
+        assert [result.finish_reason for result in results] == [
+            FINISH_REASON_LENGTH,
+            FINISH_REASON_LENGTH,
+        ]
+        assert [result.generated_tokens for result in results] == [0, 0]
+        assert model.max_seq_len is None
+        assert model.prefill_shapes == []
+
+    def test_mixed_zero_budget_leaves_other_rows_running(self):
+        model = _BatchDecodeModel(first_tokens=[4, 5], step_tokens=[[4, 6]])
+        results = generate_batch_with_info(
+            model=model,
+            input_ids=mx.zeros((2, 5), dtype=mx.int32),
+            audio_features=mx.zeros((2, 7, 4)),
+            position_ids=mx.zeros((2, 3, 5), dtype=mx.int32),
+            configs=[
+                GenerationConfig(max_new_tokens=0, eos_token_ids=[7]),
+                GenerationConfig(max_new_tokens=2, eos_token_ids=[7]),
+            ],
+        )
+
+        assert results[0].tokens == []
+        assert results[0].finish_reason == FINISH_REASON_LENGTH
+        assert results[0].max_new_tokens == 0
+        assert results[1].tokens == [5, 6]
+        assert results[1].finish_reason == FINISH_REASON_LENGTH
+        assert model.step_inputs == [[0, 5]]
+
+    def test_eos_row_does_not_stop_repeating_row(self):
+        steps = [[2, 1]] * (REPETITION_THRESHOLD - 1)
+        model = _BatchDecodeModel(first_tokens=[2, 1], step_tokens=steps)
+        results = generate_batch_with_info(
+            model=model,
+            input_ids=mx.zeros((2, 5), dtype=mx.int32),
+            audio_features=mx.zeros((2, 7, 4)),
+            position_ids=mx.zeros((2, 3, 5), dtype=mx.int32),
+            configs=[
+                GenerationConfig(max_new_tokens=3, eos_token_ids=[2]),
+                GenerationConfig(
+                    max_new_tokens=REPETITION_THRESHOLD + 5,
+                    eos_token_ids=[2],
+                ),
+            ],
+        )
+
+        assert results[0].tokens == []
+        assert results[0].finish_reason == FINISH_REASON_EOS
+        assert results[1].tokens == [1] * REPETITION_THRESHOLD
+        assert results[1].finish_reason == FINISH_REASON_REPETITION
+        assert results[1].truncated is False
+        assert len(model.step_inputs) == REPETITION_THRESHOLD - 1
+
+    def test_prompt_padding_uses_row_indices_positions_and_mask(self):
+        model = _BatchDecodeModel(first_tokens=[1, 5], step_tokens=[[2, 6]])
+        results = generate_batch_with_info(
+            model=model,
+            input_ids=mx.array([[9, 9, 0, 0], [9, 9, 9, 9]], dtype=mx.int32),
+            audio_features=mx.zeros((2, 7, 4)),
+            position_ids=mx.array(
+                [
+                    [[0, 1, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0]],
+                    [[0, 1, 2, 3], [0, 1, 2, 3], [0, 1, 2, 3]],
+                ],
+                dtype=mx.int32,
+            ),
+            configs=[
+                GenerationConfig(max_new_tokens=1, eos_token_ids=[7]),
+                GenerationConfig(max_new_tokens=2, eos_token_ids=[7]),
+            ],
+            prompt_lengths=[2, 4],
+        )
+
+        assert [result.tokens for result in results] == [[1], [5, 6]]
+        assert model.last_token_indices == [[1, 3]]
+        assert model.step_inputs == [[1, 5]]
+        assert model.step_positions == [[[2, 2, 2], [4, 4, 4]]]
+        assert model.attention_masks is not None
+        mask = model.attention_masks[0]
+        assert mask is not None
+        assert mask[0][:2] == [0.0, 0.0]
+        assert mask[0][2:4] == [-1e9, -1e9]
+        assert mask[0][4] == 0.0
+        assert mask[1] == [0.0, 0.0, 0.0, 0.0, 0.0]
+
+    def test_rejects_invalid_prompt_lengths(self):
+        model = _BatchDecodeModel(first_tokens=[1, 2], step_tokens=[])
+        kwargs = {
+            "model": model,
+            "input_ids": mx.zeros((2, 5), dtype=mx.int32),
+            "audio_features": mx.zeros((2, 7, 4)),
+            "position_ids": mx.zeros((2, 3, 5), dtype=mx.int32),
+            "configs": [GenerationConfig(max_new_tokens=1) for _ in range(2)],
+        }
+
+        with pytest.raises(ValueError, match="prompt_lengths length"):
+            generate_batch_with_info(**kwargs, prompt_lengths=[5])
+        with pytest.raises(ValueError, match="prompt_lengths must be"):
+            generate_batch_with_info(**kwargs, prompt_lengths=[0, 5])
+        with pytest.raises(ValueError, match="prompt_lengths must be"):
+            generate_batch_with_info(**kwargs, prompt_lengths=[2, 6])
+
+    def test_rejects_invalid_batch_configs(self):
+        model = _BatchDecodeModel(first_tokens=[1], step_tokens=[])
+        kwargs = {
+            "model": model,
+            "input_ids": mx.zeros((1, 5), dtype=mx.int32),
+            "audio_features": mx.zeros((1, 7, 4)),
+            "position_ids": mx.zeros((1, 3, 5), dtype=mx.int32),
+        }
+
+        with pytest.raises(ValueError, match="configs length"):
+            generate_batch_with_info(**kwargs, configs=[])
+        with pytest.raises(ValueError, match="max_new_tokens"):
+            generate_batch_with_info(
+                **kwargs, configs=[GenerationConfig(max_new_tokens=-1)]
+            )
+        with pytest.raises(ValueError, match="greedy"):
+            generate_batch_with_info(
+                **kwargs,
+                configs=[GenerationConfig(max_new_tokens=1, temperature=0.1)],
+            )
+        with pytest.raises(ValueError, match="eval_interval"):
+            generate_batch_with_info(
+                model=model,
+                input_ids=mx.zeros((2, 5), dtype=mx.int32),
+                audio_features=mx.zeros((2, 7, 4)),
+                position_ids=mx.zeros((2, 3, 5), dtype=mx.int32),
+                configs=[
+                    GenerationConfig(max_new_tokens=1, eval_interval=1),
+                    GenerationConfig(max_new_tokens=1, eval_interval=2),
+                ],
             )
 
 

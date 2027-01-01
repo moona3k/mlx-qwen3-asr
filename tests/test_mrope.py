@@ -114,6 +114,28 @@ class TestMRoPEParity:
         np.testing.assert_allclose(cos_np, ref_cos, atol=1e-6, rtol=0)
         np.testing.assert_allclose(sin_np, ref_sin, atol=1e-6, rtol=0)
 
+    def test_batch_rows_match_independent_single_row_calls(self):
+        mrope = InterleavedMRoPE(head_dim=128, base=1000000.0)
+        positions = mx.array(
+            [
+                [[0, 1, 2], [4, 5, 6], [8, 9, 10]],
+                [[11, 12, 13], [14, 15, 16], [17, 18, 19]],
+            ],
+            dtype=mx.int32,
+        )
+
+        cos, sin = mrope(positions, dtype=mx.float32)
+        mx.eval(cos, sin)
+        for row in range(2):
+            row_cos, row_sin = mrope(positions[row : row + 1], dtype=mx.float32)
+            mx.eval(row_cos, row_sin)
+            np.testing.assert_allclose(
+                np.array(cos[row : row + 1]), np.array(row_cos), atol=1e-7, rtol=0
+            )
+            np.testing.assert_allclose(
+                np.array(sin[row : row + 1]), np.array(row_sin), atol=1e-7, rtol=0
+            )
+
     def test_uncovered_indices_follow_temporal_dimension(self):
         """Indices 61/62 are not overwritten by H/W and stay temporal-derived."""
         mrope = InterleavedMRoPE(head_dim=128, base=1000000.0)
