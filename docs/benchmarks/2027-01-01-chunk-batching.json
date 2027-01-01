@@ -1,0 +1,739 @@
+{
+  "schema": 1,
+  "date": "2027-01-01",
+  "scope": "Optional offline chunk batching",
+  "repository": "https://github.com/moona3k/mlx-qwen3-asr",
+  "base_tag": "v0.4.4",
+  "base_commit": "41878a11cf338c59e13edc84bf4cb35f4b0f3ff6",
+  "branch": "feat/chunk-batch",
+  "measured_code_commits": {
+    "chinese_10_minute": "c8cd3eadb1e25a7dfaf3a37e9964ed73cf8b504d",
+    "japanese_10_minute": "c2eb6d6dd53851ffbcb59fc322cf0fd868cb9ce7",
+    "chinese_full_audio_followup": "5248cd9d916b5bb7af6d868f9f5512f1f6caff12"
+  },
+  "environment": {
+    "chip": "Apple M4",
+    "cpu_cores": 10,
+    "unified_memory_gb": 17,
+    "macos": "27.3.1",
+    "python": "3.11.15",
+    "mlx": "0.33.0"
+  },
+  "method": {
+    "warmup": "One untimed warm-up per arm before the measured passes; garbage collection and MLX cache clearing run after each warm-up.",
+    "timed_passes": 3,
+    "pass_order": [
+      [
+        1,
+        2,
+        4,
+        8
+      ],
+      [
+        8,
+        4,
+        2,
+        1
+      ],
+      [
+        1,
+        2,
+        4,
+        8
+      ]
+    ],
+    "timing_scope": "Complete transcribe() call: chunking, feature extraction, encoder, batched decode, result assembly, and forced alignment for the timestamp lane. Model, tokenizer, and aligner loading are excluded.",
+    "before_each_timed_call": "gc.collect(), mx.clear_cache(), then mx.reset_peak_memory() immediately before the timer starts.",
+    "peak_memory_metric": "mx.get_peak_memory() read immediately after the call; includes loaded model weights but not the load-time spike.",
+    "quality_comparison": "Raw and NFKC-normalized chunk text; normalized text removes punctuation, separators, and control characters. Chunk fields compared are start, end, chunk_index, language, and finish_reason. generated_tokens totals are reported separately and are not part of the metadata-diff count. changed_chunk_indices are zero-based positions in the returned chunk list.",
+    "parity_scope": "The real-model serial-versus-batch comparisons in this artifact are the batch-specific parity evidence for this path. The opt-in release-gate reference-parity test calls generate() on the default serial path and does not set chunk_batch_size > 1.",
+    "sanitization": "Only aggregate timing, memory, token, and comparison counts plus environment and provenance metadata are included. Audio, transcripts, chunk text, and local filesystem paths are excluded.",
+    "comparison_pass": "The local comparison pass requires equal chunk counts, zero normalized chunk-text and compared-field differences, no more empty chunks than baseline, and equal segment counts when segments exist. Segment text and boundary deltas are reported separately."
+  },
+  "benchmarks": {
+    "chinese_asr_only": {
+      "label": "Chinese ASR only",
+      "audio": {
+        "description": "10-minute excerpt of the public Chinese recording used in the full-audio follow-up",
+        "duration_sec": 600.0,
+        "language": "Chinese",
+        "model": "mlx-community/Qwen3-ASR-1.7B-8bit",
+        "aligner": null,
+        "chunk_count": 32
+      },
+      "measured_code_commit": "c8cd3ea",
+      "warmup_runs_per_arm": 1,
+      "timed_passes": 3,
+      "arms": [
+        {
+          "batch_size": 1,
+          "timed_sec": [
+            52.09500933403615,
+            52.18671387503855,
+            52.36534787504934
+          ],
+          "median_sec": 52.18671387503855,
+          "speedup_vs_batch_1": 1.0,
+          "peak_memory_bytes_runs": [
+            2996224918,
+            2996388758,
+            2992604118
+          ],
+          "median_peak_memory_bytes": 2996224918,
+          "deterministic_text_across_timed_runs": true,
+          "result": {
+            "language": "Chinese",
+            "finish_reason": "eos",
+            "truncated": false,
+            "chunk_count": 32,
+            "empty_chunk_count": 0,
+            "generated_tokens": 1984,
+            "segment_count": null
+          }
+        },
+        {
+          "batch_size": 2,
+          "timed_sec": [
+            33.9131089579314,
+            33.96773375000339,
+            33.77866004197858
+          ],
+          "median_sec": 33.9131089579314,
+          "speedup_vs_batch_1": 1.5388360276781237,
+          "peak_memory_bytes_runs": [
+            3284541742,
+            3284541742,
+            3284541742
+          ],
+          "median_peak_memory_bytes": 3284541742,
+          "deterministic_text_across_timed_runs": true,
+          "result": {
+            "language": "Chinese",
+            "finish_reason": "eos",
+            "truncated": false,
+            "chunk_count": 32,
+            "empty_chunk_count": 0,
+            "generated_tokens": 1984,
+            "segment_count": null
+          }
+        },
+        {
+          "batch_size": 4,
+          "timed_sec": [
+            23.807574125006795,
+            23.83312712504994,
+            23.77846479206346
+          ],
+          "median_sec": 23.807574125006795,
+          "speedup_vs_batch_1": 2.1920214802659426,
+          "peak_memory_bytes_runs": [
+            3482015122,
+            3482015122,
+            3482015122
+          ],
+          "median_peak_memory_bytes": 3482015122,
+          "deterministic_text_across_timed_runs": true,
+          "result": {
+            "language": "Chinese",
+            "finish_reason": "eos",
+            "truncated": false,
+            "chunk_count": 32,
+            "empty_chunk_count": 0,
+            "generated_tokens": 1984,
+            "segment_count": null
+          }
+        },
+        {
+          "batch_size": 8,
+          "timed_sec": [
+            20.045156999956816,
+            18.86273583304137,
+            19.1335092500085
+          ],
+          "median_sec": 19.1335092500085,
+          "speedup_vs_batch_1": 2.7275035223878423,
+          "peak_memory_bytes_runs": [
+            3746595938,
+            3746595938,
+            3746595938
+          ],
+          "median_peak_memory_bytes": 3746595938,
+          "deterministic_text_across_timed_runs": true,
+          "result": {
+            "language": "Chinese",
+            "finish_reason": "eos",
+            "truncated": false,
+            "chunk_count": 32,
+            "empty_chunk_count": 0,
+            "generated_tokens": 1984,
+            "segment_count": null
+          }
+        }
+      ],
+      "quality_vs_batch_1": [
+        {
+          "batch_size": 2,
+          "comparison_pass": true,
+          "chunks": {
+            "baseline_chunks": 32,
+            "candidate_chunks": 32,
+            "count_equal": true,
+            "raw_diff_count": 0,
+            "normalized_diff_count": 0,
+            "metadata_diff_count": 0,
+            "changed_chunk_indices": []
+          },
+          "empty_chunks": {
+            "baseline": 0,
+            "candidate": 0
+          },
+          "generated_tokens": {
+            "baseline": 1984,
+            "candidate": 1984
+          },
+          "segments": null
+        },
+        {
+          "batch_size": 4,
+          "comparison_pass": true,
+          "chunks": {
+            "baseline_chunks": 32,
+            "candidate_chunks": 32,
+            "count_equal": true,
+            "raw_diff_count": 0,
+            "normalized_diff_count": 0,
+            "metadata_diff_count": 0,
+            "changed_chunk_indices": []
+          },
+          "empty_chunks": {
+            "baseline": 0,
+            "candidate": 0
+          },
+          "generated_tokens": {
+            "baseline": 1984,
+            "candidate": 1984
+          },
+          "segments": null
+        },
+        {
+          "batch_size": 8,
+          "comparison_pass": true,
+          "chunks": {
+            "baseline_chunks": 32,
+            "candidate_chunks": 32,
+            "count_equal": true,
+            "raw_diff_count": 0,
+            "normalized_diff_count": 0,
+            "metadata_diff_count": 0,
+            "changed_chunk_indices": []
+          },
+          "empty_chunks": {
+            "baseline": 0,
+            "candidate": 0
+          },
+          "generated_tokens": {
+            "baseline": 1984,
+            "candidate": 1984
+          },
+          "segments": null
+        }
+      ]
+    },
+    "chinese_with_forced_alignment": {
+      "label": "Chinese with forced alignment",
+      "audio": {
+        "description": "10-minute excerpt of the public Chinese recording used in the full-audio follow-up",
+        "duration_sec": 600.0,
+        "language": "Chinese",
+        "model": "mlx-community/Qwen3-ASR-1.7B-8bit",
+        "aligner": "Qwen/Qwen3-ForcedAligner-0.6B",
+        "chunk_count": 32
+      },
+      "measured_code_commit": "c8cd3ea",
+      "warmup_runs_per_arm": 1,
+      "timed_passes": 3,
+      "arms": [
+        {
+          "batch_size": 1,
+          "timed_sec": [
+            61.744095833040774,
+            61.27792983397376,
+            61.29778791696299
+          ],
+          "median_sec": 61.29778791696299,
+          "speedup_vs_batch_1": 1.0,
+          "peak_memory_bytes_runs": [
+            4883902478,
+            4883902478,
+            4883902478
+          ],
+          "median_peak_memory_bytes": 4883902478,
+          "deterministic_text_across_timed_runs": true,
+          "result": {
+            "language": "Chinese",
+            "finish_reason": "eos",
+            "truncated": false,
+            "chunk_count": 32,
+            "empty_chunk_count": 0,
+            "generated_tokens": 1984,
+            "segment_count": 2797
+          }
+        },
+        {
+          "batch_size": 2,
+          "timed_sec": [
+            42.40256787498947,
+            43.24144541693386,
+            42.323532916023396
+          ],
+          "median_sec": 42.40256787498947,
+          "speedup_vs_batch_1": 1.4456149943012904,
+          "peak_memory_bytes_runs": [
+            5134027094,
+            5134027094,
+            5134027094
+          ],
+          "median_peak_memory_bytes": 5134027094,
+          "deterministic_text_across_timed_runs": true,
+          "result": {
+            "language": "Chinese",
+            "finish_reason": "eos",
+            "truncated": false,
+            "chunk_count": 32,
+            "empty_chunk_count": 0,
+            "generated_tokens": 1984,
+            "segment_count": 2797
+          }
+        },
+        {
+          "batch_size": 4,
+          "timed_sec": [
+            32.453369040973485,
+            32.93553458398674,
+            32.55315583397169
+          ],
+          "median_sec": 32.55315583397169,
+          "speedup_vs_batch_1": 1.883006004996729,
+          "peak_memory_bytes_runs": [
+            5331059778,
+            5331056614,
+            5331059778
+          ],
+          "median_peak_memory_bytes": 5331059778,
+          "deterministic_text_across_timed_runs": true,
+          "result": {
+            "language": "Chinese",
+            "finish_reason": "eos",
+            "truncated": false,
+            "chunk_count": 32,
+            "empty_chunk_count": 0,
+            "generated_tokens": 1984,
+            "segment_count": 2797
+          }
+        },
+        {
+          "batch_size": 8,
+          "timed_sec": [
+            29.987737499992363,
+            30.176438709022477,
+            29.060037208953872
+          ],
+          "median_sec": 29.987737499992363,
+          "speedup_vs_batch_1": 2.044095121113375,
+          "peak_memory_bytes_runs": [
+            5594063322,
+            5594063322,
+            5594063322
+          ],
+          "median_peak_memory_bytes": 5594063322,
+          "deterministic_text_across_timed_runs": true,
+          "result": {
+            "language": "Chinese",
+            "finish_reason": "eos",
+            "truncated": false,
+            "chunk_count": 32,
+            "empty_chunk_count": 0,
+            "generated_tokens": 1984,
+            "segment_count": 2797
+          }
+        }
+      ],
+      "quality_vs_batch_1": [
+        {
+          "batch_size": 2,
+          "comparison_pass": true,
+          "chunks": {
+            "baseline_chunks": 32,
+            "candidate_chunks": 32,
+            "count_equal": true,
+            "raw_diff_count": 0,
+            "normalized_diff_count": 0,
+            "metadata_diff_count": 0,
+            "changed_chunk_indices": []
+          },
+          "empty_chunks": {
+            "baseline": 0,
+            "candidate": 0
+          },
+          "generated_tokens": {
+            "baseline": 1984,
+            "candidate": 1984
+          },
+          "segments": {
+            "baseline_segments": 2797,
+            "candidate_segments": 2797,
+            "count_equal": true,
+            "normalized_text_diff_count": 0,
+            "max_abs_start_diff_sec": 0.0,
+            "median_abs_start_diff_sec": 0.0,
+            "max_abs_end_diff_sec": 0.0,
+            "median_abs_end_diff_sec": 0.0
+          }
+        },
+        {
+          "batch_size": 4,
+          "comparison_pass": true,
+          "chunks": {
+            "baseline_chunks": 32,
+            "candidate_chunks": 32,
+            "count_equal": true,
+            "raw_diff_count": 0,
+            "normalized_diff_count": 0,
+            "metadata_diff_count": 0,
+            "changed_chunk_indices": []
+          },
+          "empty_chunks": {
+            "baseline": 0,
+            "candidate": 0
+          },
+          "generated_tokens": {
+            "baseline": 1984,
+            "candidate": 1984
+          },
+          "segments": {
+            "baseline_segments": 2797,
+            "candidate_segments": 2797,
+            "count_equal": true,
+            "normalized_text_diff_count": 0,
+            "max_abs_start_diff_sec": 0.0,
+            "median_abs_start_diff_sec": 0.0,
+            "max_abs_end_diff_sec": 0.0,
+            "median_abs_end_diff_sec": 0.0
+          }
+        },
+        {
+          "batch_size": 8,
+          "comparison_pass": true,
+          "chunks": {
+            "baseline_chunks": 32,
+            "candidate_chunks": 32,
+            "count_equal": true,
+            "raw_diff_count": 0,
+            "normalized_diff_count": 0,
+            "metadata_diff_count": 0,
+            "changed_chunk_indices": []
+          },
+          "empty_chunks": {
+            "baseline": 0,
+            "candidate": 0
+          },
+          "generated_tokens": {
+            "baseline": 1984,
+            "candidate": 1984
+          },
+          "segments": {
+            "baseline_segments": 2797,
+            "candidate_segments": 2797,
+            "count_equal": true,
+            "normalized_text_diff_count": 0,
+            "max_abs_start_diff_sec": 0.0,
+            "median_abs_start_diff_sec": 0.0,
+            "max_abs_end_diff_sec": 0.0,
+            "median_abs_end_diff_sec": 0.0
+          }
+        }
+      ]
+    },
+    "japanese_asr_only": {
+      "label": "Japanese ASR only",
+      "audio": {
+        "description": "10-minute Japanese dialogue excerpt; source audio is not redistributable",
+        "duration_sec": 600.0,
+        "language": "Japanese",
+        "model": "ph0ryn/Qwen3-ASR-1.7B-JA-MLX-8bit",
+        "aligner": null,
+        "chunk_count": 31
+      },
+      "measured_code_commit": "c2eb6d6",
+      "warmup_runs_per_arm": 1,
+      "timed_passes": 3,
+      "arms": [
+        {
+          "batch_size": 1,
+          "timed_sec": [
+            53.49899154098239,
+            54.21715620800387,
+            53.66940949996933
+          ],
+          "median_sec": 53.66940949996933,
+          "speedup_vs_batch_1": 1.0,
+          "peak_memory_bytes_runs": [
+            3017262458,
+            3017262458,
+            3017262458
+          ],
+          "median_peak_memory_bytes": 3017262458,
+          "deterministic_text_across_timed_runs": true,
+          "result": {
+            "language": "Japanese",
+            "finish_reason": "eos",
+            "truncated": false,
+            "chunk_count": 31,
+            "empty_chunk_count": 0,
+            "generated_tokens": 2098,
+            "segment_count": null
+          }
+        },
+        {
+          "batch_size": 2,
+          "timed_sec": [
+            38.57533150003292,
+            37.78332183405291,
+            37.73866720800288
+          ],
+          "median_sec": 37.78332183405291,
+          "speedup_vs_batch_1": 1.4204523820242505,
+          "peak_memory_bytes_runs": [
+            3319440462,
+            3319456846,
+            3319440462
+          ],
+          "median_peak_memory_bytes": 3319440462,
+          "deterministic_text_across_timed_runs": true,
+          "result": {
+            "language": "Japanese",
+            "finish_reason": "eos",
+            "truncated": false,
+            "chunk_count": 31,
+            "empty_chunk_count": 0,
+            "generated_tokens": 2094,
+            "segment_count": null
+          }
+        },
+        {
+          "batch_size": 4,
+          "timed_sec": [
+            27.278681457974017,
+            27.15020395803731,
+            27.143572500091977
+          ],
+          "median_sec": 27.15020395803731,
+          "speedup_vs_batch_1": 1.9767589806293706,
+          "peak_memory_bytes_runs": [
+            3482244498,
+            3482244498,
+            3482244498
+          ],
+          "median_peak_memory_bytes": 3482244498,
+          "deterministic_text_across_timed_runs": true,
+          "result": {
+            "language": "Japanese",
+            "finish_reason": "eos",
+            "truncated": false,
+            "chunk_count": 31,
+            "empty_chunk_count": 0,
+            "generated_tokens": 2095,
+            "segment_count": null
+          }
+        },
+        {
+          "batch_size": 8,
+          "timed_sec": [
+            21.1677810420515,
+            21.24497854197398,
+            21.506001207977533
+          ],
+          "median_sec": 21.24497854197398,
+          "speedup_vs_batch_1": 2.5262162253510394,
+          "peak_memory_bytes_runs": [
+            3677880066,
+            3677880066,
+            3677880066
+          ],
+          "median_peak_memory_bytes": 3677880066,
+          "deterministic_text_across_timed_runs": true,
+          "result": {
+            "language": "Japanese",
+            "finish_reason": "eos",
+            "truncated": false,
+            "chunk_count": 31,
+            "empty_chunk_count": 0,
+            "generated_tokens": 2094,
+            "segment_count": null
+          }
+        }
+      ],
+      "quality_vs_batch_1": [
+        {
+          "batch_size": 2,
+          "comparison_pass": false,
+          "chunks": {
+            "baseline_chunks": 31,
+            "candidate_chunks": 31,
+            "count_equal": true,
+            "raw_diff_count": 2,
+            "normalized_diff_count": 2,
+            "metadata_diff_count": 0,
+            "changed_chunk_indices": [
+              8,
+              9
+            ]
+          },
+          "empty_chunks": {
+            "baseline": 0,
+            "candidate": 0
+          },
+          "generated_tokens": {
+            "baseline": 2098,
+            "candidate": 2094
+          },
+          "segments": null
+        },
+        {
+          "batch_size": 4,
+          "comparison_pass": false,
+          "chunks": {
+            "baseline_chunks": 31,
+            "candidate_chunks": 31,
+            "count_equal": true,
+            "raw_diff_count": 3,
+            "normalized_diff_count": 3,
+            "metadata_diff_count": 0,
+            "changed_chunk_indices": [
+              8,
+              9,
+              29
+            ]
+          },
+          "empty_chunks": {
+            "baseline": 0,
+            "candidate": 0
+          },
+          "generated_tokens": {
+            "baseline": 2098,
+            "candidate": 2095
+          },
+          "segments": null
+        },
+        {
+          "batch_size": 8,
+          "comparison_pass": false,
+          "chunks": {
+            "baseline_chunks": 31,
+            "candidate_chunks": 31,
+            "count_equal": true,
+            "raw_diff_count": 2,
+            "normalized_diff_count": 2,
+            "metadata_diff_count": 0,
+            "changed_chunk_indices": [
+              8,
+              9
+            ]
+          },
+          "empty_chunks": {
+            "baseline": 0,
+            "candidate": 0
+          },
+          "generated_tokens": {
+            "baseline": 2098,
+            "candidate": 2094
+          },
+          "segments": null
+        }
+      ]
+    }
+  },
+  "full_audio_followup": {
+    "label": "Chinese full-audio CLI follow-up",
+    "audio": {
+      "description": "Full public Chinese recording that contains the 10-minute sample above",
+      "duration_sec": 8997.055333,
+      "language": "Chinese",
+      "model": "mlx-community/Qwen3-ASR-1.7B-8bit",
+      "chunk_count": 477
+    },
+    "measured_code_commit": "5248cd9",
+    "method": {
+      "command_template": "mlx-qwen3-asr AUDIO --model mlx-community/Qwen3-ASR-1.7B-8bit --language Chinese --chunk-batch-size {1,4} --output-format srt --output-dir DIR --verbose",
+      "runs_per_arm": 1,
+      "model_and_aligner_loading_included": true,
+      "timer": "/usr/bin/time -l",
+      "note": "One full pass per arm; timings are not a three-pass median."
+    },
+    "arms": [
+      {
+        "batch_size": 1,
+        "cli_wall_sec": 794.48,
+        "reported_transcribe_sec": 794.12,
+        "rtf": 0.0883,
+        "process_peak_memory_footprint_bytes": 8731498784,
+        "maximum_resident_set_size_bytes": 4759339008
+      },
+      {
+        "batch_size": 4,
+        "cli_wall_sec": 467.85,
+        "reported_transcribe_sec": 467.54,
+        "rtf": 0.052,
+        "process_peak_memory_footprint_bytes": 9777286840,
+        "maximum_resident_set_size_bytes": 3193618432
+      }
+    ],
+    "speedup_batch_4_vs_batch_1": 1.698,
+    "wall_time_saved_sec": 326.63,
+    "quality_batch_1_vs_batch_4": {
+      "raw_srt": {
+        "cue_count": {
+          "baseline": 2069,
+          "candidate": 2069
+        },
+        "total_text_chars": {
+          "baseline": 34538,
+          "candidate": 34538
+        },
+        "changed_text_cues": 1,
+        "changed_characters": 1,
+        "start_delta_max_sec": 0.0,
+        "end_delta_max_sec": 0.0,
+        "last_end_sec": {
+          "baseline": 8988.494,
+          "candidate": 8988.494
+        },
+        "byte_identical": false,
+        "normalized_text_equal": false
+      },
+      "phrase_merged_export": {
+        "cue_count": {
+          "baseline": 1321,
+          "candidate": 1321
+        },
+        "changed_text_cues": 1,
+        "changed_characters": 1,
+        "start_delta_max_sec": 0.0,
+        "end_delta_max_sec": 0.0
+      }
+    },
+    "limitations": [
+      "The complete recording had one single-character substitution in one cue; every cue start and end matched.",
+      "The process peak footprint and maximum resident set metrics come from /usr/bin/time -l and are not the MLX-reported peak used in the 10-minute benchmark.",
+      "The pre-existing production SRT was not used as the strict baseline because it differed from the same-code batch-1 run on this setup; the same-code batch-1 and batch-4 runs are the controlled comparison."
+    ]
+  },
+  "interpretation": [
+    "Batch sizes 2, 4, and 8 matched the tested Chinese 10-minute lane on raw and normalized chunk text, compared chunk fields, and normalized segment text and boundaries. Batch 4 was 2.192x faster for ASR only and 1.883x with forced alignment.",
+    "The full-audio follow-up measured 1.698x end-to-end speedup at batch 4 in one pass per arm, but one character in one cue differed; timestamps matched. Neither batch mode nor whole-file output is byte-identical by contract.",
+    "The tested Japanese fine-tune had 2, 3, and 2 of 31 normalized chunk differences at batch 2, 4, and 8 and did not meet the strict per-chunk gate.",
+    "Recommend batch size 4 only as a starting point for the tested Chinese 1.7B 8-bit lane. Validate output quality on the target model, language, and workload before enabling it.",
+    "Results cover one M4 machine, one 1.7B 8-bit model per language, and the stated recordings. They do not establish equivalence for other models, quantizations, audio domains, or MLX versions."
+  ],
+  "provenance_note": "The Chinese 10-minute harness initially stamped a parent-project commit because it read Git from the parent directory. Those runs executed from the upstream checkout at c8cd3ea; this artifact records that checkout, and the harness was fixed to read the upstream repository before later runs. The Japanese 10-minute and full-audio runs recorded the upstream checkout directly."
+}

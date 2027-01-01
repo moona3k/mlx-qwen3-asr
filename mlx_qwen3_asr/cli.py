@@ -465,8 +465,9 @@ def _build_parser() -> argparse.ArgumentParser:
         type=int,
         default=1,
         help=(
-            "Decode up to N offline audio chunks per batch "
-            "(default: 1; >1 trades memory for throughput)"
+            "Experimental: decode up to N offline audio chunks per batch "
+            "(default: 1; >1 trades memory for throughput and is not "
+            "byte-identical by contract)"
         ),
     )
     parser.add_argument(

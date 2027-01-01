@@ -516,9 +516,9 @@ reject `draft_model`, streaming, and microphone input.
   batch 2/4/8 were 9/13/18 of 31 chunks. Rejected by the quality gate.
 - Batch cross-file or stream/mic requests. Out of scope for this offline
   optimization and would change server and progress contracts.
-- Let each row stop on a different schedule and shrink the active batch. It
-  could save decode work after early EOS, but it complicates the KV-cache and
-  mask contract; not needed for the correctness patch.
+- Keep per-row stop schedules, then compact the active batch and KV cache after
+  early EOS. That could save later decode work, but complicates the KV-cache and
+  mask contract; not needed for this correctness patch.
 
 **Rationale:**
 - The original chunk boundaries, durations, budgets, and forced alignment
@@ -528,22 +528,35 @@ reject `draft_model`, streaming, and microphone input.
   serial exactly. Moving from padded audio to real prompts reduced Japanese
   normalized diffs from 9/13/18 to 2/3/2 while making Chinese batch 2/4/8
   exactly equal to serial on all 32 chunks.
-- On the Chinese 10-minute sample, batch 4 was 2.192x faster for ASR only and
-  1.883x faster through forced alignment, with identical chunk text, 2,797
-  identical segments, and zero start delta. Peak MLX memory rose from 2,857 to
-  3,321 MB (ASR only) and 4,658 to 5,084 MB (with alignment).
+- On the Chinese 1.7B 8-bit 10-minute lane, batch 4 was 2.192x faster for ASR
+  only and 1.883x faster through forced alignment. Raw and normalized chunk
+  text and the compared chunk fields matched, and all 2,797 segments matched in
+  normalized text and start/end boundaries (maximum deltas 0.000 s). Peak MLX
+  memory rose from 2,857 to 3,321 MiB (ASR only) and 4,658 to 5,084 MiB (with
+  alignment).
+- On the full audio of the same Chinese recording (8,997 s, 477 chunks), batch
+  4 reduced one-pass CLI wall time from 794.48 s to 467.85 s (1.698x). Both
+  outputs had 2,069 cues and 34,538 text characters; all cue timestamps matched,
+  but one cue contained a one-character substitution. Complete-file output is
+  therefore not byte-identical.
 - Batch floating-point reductions can still change borderline greedy tokens.
   The Japanese fine-tune still had 3/31 normalized differences at batch 4 and
-  did not pass the strict gate. Batch output is not byte-identical by contract;
-  validate on the target model and language before enabling it.
+  did not pass the strict gate. Batch output is not byte-identical by contract.
+  Only the tested Chinese 1.7B 8-bit lane is recommended for enablement, with
+  batch 4 as its starting value; validate other target models and languages
+  before enabling them.
 - Batch size 1 remains the default and keeps the existing serial loop. The
   batch path is offline only and does not add dependencies or touch streaming,
   speculative decoding, the server, alignment, diarization, or chunking rules.
 
-**Evidence:** `docs/benchmarks/2027-01-01-chunk-batching.md`;
+**Evidence:** `docs/benchmarks/2027-01-01-chunk-batching.md` and
+`docs/benchmarks/2027-01-01-chunk-batching.json`. The real-model
+serial-versus-batch comparisons are the batch-specific parity evidence for this
+path; the release-gate reference-parity lane covers default serial
+generation and does not set `chunk_batch_size` above 1.
 `tests/test_generate.py` (per-row stops and EOS sets, prompt lengths, masks,
 MRoPE positions), `tests/test_model.py::TestBatchedDecoder` (padded prefill,
 real audio placeholders with GQA, and multi-step parity),
 `tests/test_transcribe.py` (grouping, order, progress, alignment languages and
 segment ends, cleanup, diarization, and mixed finish reasons), CLI/Session
-forwarding tests. Quality gate: 766 passed, 3 skipped; ruff and mypy passed.
+forwarding tests. Fast gate: 766 passed, 3 skipped; ruff and mypy passed.

@@ -571,19 +571,28 @@ mlx-qwen3-asr meeting.wav --chunk-batch-size 4
   independent EOS/repetition/length stop. Padding is tensor-only: mel frames are
   extended for stacking, prompts are right-padded, and padded positions are
   excluded from decode attention.
-- Results are returned in original chunk order. Forced alignment and diarization
-  still consume the original chunks. In batch mode, each group emits one
-  `chunk_started` event per row and then one `chunk_completed` event per row,
-  carrying the original `chunk_index`; groups are ordered by chunk length.
+- Results are returned in original chunk order. Forced alignment still runs on
+  each original chunk after decode; speaker-turn inference still uses the full
+  original audio and attaches speaker labels to those per-chunk alignment
+  segments. In batch mode, each group emits one `chunk_started` event per row and
+  then one `chunk_completed` event per row, carrying the original `chunk_index`;
+  groups are ordered by chunk length.
 - On a 10-minute Chinese sample (M4, 17 GB, 1.7B 8-bit), batch size 4 matched
-  all 32 chunk texts and all 2,797 aligned segments, cut ASR-only time 2.19x, and
-  cut the full timestamp path 1.88x. Peak MLX memory rose from 2.86 to 3.32 GB
-  without timestamps and from 4.66 to 5.08 GB with them.
+  all 32 chunk texts and all 2,797 aligned segments in normalized text and
+  start/end boundaries (maximum deltas 0.000 s). It cut ASR-only time 2.19x and
+  the full timestamp path 1.88x. Peak MLX memory rose from 2,857 to 3,321 MiB
+  without timestamps and from 4,658 to 5,084 MiB with them.
+- On the full 2.5-hour version of that Chinese recording, batch size 4 cut
+  end-to-end time 1.70x in one pass per arm. All 2,069 cue timestamps matched,
+  but one character in one cue differed. Whole-file output is not guaranteed
+  byte-identical.
 - The tested Japanese fine-tune did not meet the strict per-chunk text gate:
   batch size 4 changed the normalized transcript on 3 of 31 chunks. Batch
   arithmetic can still change borderline greedy tokens, so validate on the target
-  model/language before enabling this. Batch size 4 is the recommended start.
-  See the [benchmark note](docs/benchmarks/2027-01-01-chunk-batching.md).
+  model/language before enabling this. Batch size 4 is the recommended start only
+  for the tested Chinese 1.7B 8-bit lane.
+  See the [benchmark note](docs/benchmarks/2027-01-01-chunk-batching.md) and
+  [sanitized JSON artifact](docs/benchmarks/2027-01-01-chunk-batching.json).
 
 ### Speculative decoding
 

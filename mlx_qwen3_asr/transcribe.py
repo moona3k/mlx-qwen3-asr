@@ -247,9 +247,11 @@ def transcribe(
         dtype: Model dtype
         max_new_tokens: Maximum tokens to generate per chunk. When unset,
             a duration-aware cap is chosen for each chunk.
-        chunk_batch_size: Maximum number of offline audio chunks decoded
-            together. Values above 1 trade memory for throughput; the token
-            budget and stop reason remain per chunk. Defaults to 1 (serial).
+        chunk_batch_size: Experimental maximum number of offline audio chunks
+            decoded together. Values above 1 trade memory for throughput; the
+            token budget and stop reason remain per chunk. Batch decode can
+            change borderline greedy tokens, so validate output. Defaults to 1
+            (serial).
         num_draft_tokens: Number of speculative draft tokens per verify step
         verbose: Print progress information
         on_progress: Optional callback receiving progress event dictionaries.
