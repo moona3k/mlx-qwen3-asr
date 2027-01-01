@@ -820,6 +820,64 @@ class TestBatchedDecoder:
             assert batch_results[row_index].finish_reason == serial.finish_reason
             assert batch_results[row_index].generated_tokens == serial.generated_tokens
 
+    def test_audio_placeholders_and_gqa_match_single_rows(self):
+        mx.random.seed(20270101)
+        cfg = _tiny_asr_config()
+        cfg.text_config.head_dim = 128
+        cfg.text_config.num_attention_heads = 4
+        cfg.text_config.num_key_value_heads = 2
+        cfg.audio_token_id = 5
+        model = Qwen3ASRModel(cfg)
+        hidden_size = cfg.text_config.hidden_size
+        prompt_rows = [
+            [3, 5, 5, 5, 4],
+            [8, 5, 5, 5, 5, 5, 9, 10],
+            [3, 5, 4],
+        ]
+        budgets = [3, 5, 2]
+        max_len = max(len(row) for row in prompt_rows)
+        input_np = np.zeros((3, max_len), dtype=np.int32)
+        positions_np = np.zeros((3, 3, max_len), dtype=np.int32)
+        for row_index, tokens in enumerate(prompt_rows):
+            input_np[row_index, : len(tokens)] = tokens
+            positions_np[row_index, :, : len(tokens)] = np.arange(
+                len(tokens), dtype=np.int32
+            )[None, :]
+        audio_features = mx.random.normal((3, 5, hidden_size))
+
+        batch_results = generate_batch_with_info(
+            model=model,
+            input_ids=mx.array(input_np),
+            audio_features=audio_features,
+            position_ids=mx.array(positions_np),
+            configs=[
+                GenerationConfig(max_new_tokens=budget, eos_token_ids=[999])
+                for budget in budgets
+            ],
+            prompt_lengths=[len(row) for row in prompt_rows],
+        )
+
+        for row_index, (tokens, budget) in enumerate(
+            zip(prompt_rows, budgets, strict=True)
+        ):
+            audio_count = tokens.count(cfg.audio_token_id)
+            serial = generate_with_info(
+                model=model,
+                input_ids=mx.array([tokens], dtype=mx.int32),
+                audio_features=audio_features[
+                    row_index : row_index + 1, :audio_count
+                ],
+                position_ids=mx.array(
+                    positions_np[row_index : row_index + 1, :, : len(tokens)]
+                ),
+                config=GenerationConfig(
+                    max_new_tokens=budget, eos_token_ids=[999]
+                ),
+            )
+            assert batch_results[row_index].tokens == serial.tokens
+            assert batch_results[row_index].finish_reason == serial.finish_reason
+            assert batch_results[row_index].generated_tokens == serial.generated_tokens
+
     def test_padded_prefill_and_masked_step_match_single_row(self):
         cfg = _tiny_asr_config()
         cfg.text_config.head_dim = 128

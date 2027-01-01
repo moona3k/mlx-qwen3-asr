@@ -480,6 +480,27 @@ class TestGenerateBatch:
         assert model.prefill_shapes == [((2, 5), (2, 7, 4), (2, 3, 5))]
         assert model.step_inputs == [[1, 3]]
 
+    def test_rows_keep_independent_eos_sets(self):
+        model = _BatchDecodeModel(first_tokens=[5, 5], step_tokens=[[5, 5]])
+        results = generate_batch_with_info(
+            model=model,
+            input_ids=mx.zeros((2, 5), dtype=mx.int32),
+            audio_features=mx.zeros((2, 7, 4)),
+            position_ids=mx.zeros((2, 3, 5), dtype=mx.int32),
+            configs=[
+                GenerationConfig(max_new_tokens=2, eos_token_ids=[5]),
+                GenerationConfig(max_new_tokens=2, eos_token_ids=[6]),
+            ],
+        )
+
+        assert [result.tokens for result in results] == [[], [5, 5]]
+        assert [result.finish_reason for result in results] == [
+            FINISH_REASON_EOS,
+            FINISH_REASON_LENGTH,
+        ]
+        assert [result.generated_tokens for result in results] == [0, 2]
+        assert model.step_inputs == [[5, 5]]
+
     def test_all_zero_budgets_skip_the_model(self):
         model = _BatchDecodeModel(first_tokens=[1, 2], step_tokens=[])
         results = generate_batch_with_info(

@@ -541,8 +541,9 @@ reject `draft_model`, streaming, and microphone input.
   speculative decoding, the server, alignment, diarization, or chunking rules.
 
 **Evidence:** `docs/benchmarks/2027-01-01-chunk-batching.md`;
-`tests/test_generate.py` (per-row stops, prompt lengths, masks, MRoPE
-positions), `tests/test_model.py::TestBatchedDecoder` (padded prefill and
-multi-step parity), `tests/test_transcribe.py` (grouping, order, progress,
-alignment, and cleanup), CLI/Session forwarding tests. Quality gate: 762 passed,
-3 skipped; ruff and mypy passed.
+`tests/test_generate.py` (per-row stops and EOS sets, prompt lengths, masks,
+MRoPE positions), `tests/test_model.py::TestBatchedDecoder` (padded prefill,
+real audio placeholders with GQA, and multi-step parity),
+`tests/test_transcribe.py` (grouping, order, progress, alignment languages and
+segment ends, cleanup, diarization, and mixed finish reasons), CLI/Session
+forwarding tests. Quality gate: 766 passed, 3 skipped; ruff and mypy passed.
