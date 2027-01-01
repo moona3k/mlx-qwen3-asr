@@ -22,6 +22,7 @@ Optional offline chunk batching (2027-01-01):
 
 - `docs/benchmarks/2027-01-01-chunk-batching.md` (aggregated latency, memory, and quality; Chinese and Japanese samples, including the full-audio follow-up)
 - `docs/benchmarks/2027-01-01-chunk-batching.json` (sanitized aggregate artifact with per-call timings, memory, and comparison counts)
+- `docs/benchmarks/2027-01-01-chunk-batching-release-gate.json` (full release-gate pass at `ce75cf2`: official serial reference parity, test counts, and LibriSpeech metrics)
 
 Tokenizer cache optimization benchmark (2026-02-14):
 

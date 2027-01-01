@@ -591,8 +591,14 @@ mlx-qwen3-asr meeting.wav --chunk-batch-size 4
   arithmetic can still change borderline greedy tokens, so validate on the target
   model/language before enabling this. Batch size 4 is the recommended start only
   for the tested Chinese 1.7B 8-bit lane.
-  See the [benchmark note](docs/benchmarks/2027-01-01-chunk-batching.md) and
-  [sanitized JSON artifact](docs/benchmarks/2027-01-01-chunk-batching.json).
+- The full release gate passed at `ce75cf2`: the full suite had 768 passed and
+  one opt-in diarization skip, the dedicated official reference-parity test
+  passed, and LibriSpeech quality passed (WER 2.04%, CER 0.41%). Its
+  reference-parity lane checks default serial generation only and does not
+  replace the serial-versus-batch comparisons above.
+  See the [benchmark note](docs/benchmarks/2027-01-01-chunk-batching.md),
+  [sanitized JSON artifact](docs/benchmarks/2027-01-01-chunk-batching.json), and
+  [release-gate result](docs/benchmarks/2027-01-01-chunk-batching-release-gate.json).
 
 ### Speculative decoding
 

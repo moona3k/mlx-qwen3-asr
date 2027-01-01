@@ -735,5 +735,10 @@
     "Recommend batch size 4 only as a starting point for the tested Chinese 1.7B 8-bit lane. Validate output quality on the target model, language, and workload before enabling it.",
     "Results cover one M4 machine, one 1.7B 8-bit model per language, and the stated recordings. They do not establish equivalence for other models, quantizations, audio domains, or MLX versions."
   ],
-  "provenance_note": "The Chinese 10-minute harness initially stamped a parent-project commit because it read Git from the parent directory. Those runs executed from the upstream checkout at c8cd3ea; this artifact records that checkout, and the harness was fixed to read the upstream repository before later runs. The Japanese 10-minute and full-audio runs recorded the upstream checkout directly."
+  "provenance_note": "The Chinese 10-minute harness initially stamped a parent-project commit because it read Git from the parent directory. Those runs executed from the upstream checkout at c8cd3ea; this artifact records that checkout, and the harness was fixed to read the upstream repository before later runs. The Japanese 10-minute and full-audio runs recorded the upstream checkout directly.",
+  "release_gate": {
+    "result": "PASS",
+    "tested_commit": "ce75cf27e9ee096788f98ad80e367548f0311921",
+    "artifact": "docs/benchmarks/2027-01-01-chunk-batching-release-gate.json"
+  }
 }

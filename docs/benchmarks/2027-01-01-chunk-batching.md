@@ -52,10 +52,11 @@ No server, streaming, or draft-model path is measured.
   text and the Japanese source is not redistributable; the timing loop below is
   the exact method used.
 - The real-model serial-versus-batch comparisons in this note are the
-  batch-specific parity evidence for this path. The opt-in release-gate
-  reference-parity test exercises the default serial `generate()` path and does
-  not set `chunk_batch_size` above 1. A release-gate pass would not replace
-  these comparisons. The release gate was not run for this branch.
+  batch-specific parity evidence for this path. The separate full release gate
+  passed at `ce75cf2`; its reference-parity test exercises the default serial
+  `generate()` path and does not set `chunk_batch_size` above 1. The gate adds
+  official serial parity and quality evidence but does not replace these
+  comparisons.
 
 ## Results
 
@@ -173,6 +174,28 @@ batch-1 run on this setup.
   speculative decoding, the HTTP server, alignment, or diarization. Only chunks
   inside each offline file are batched; files in `transcribe_batch()` remain
   sequential.
+
+## Release gate
+
+The full release gate passed at `ce75cf2` in a clean checkout of this branch:
+ruff, mypy, full pytest, the dedicated official reference-parity test, and the
+LibriSpeech quality lane all passed (total 9m24s).
+
+- Full pytest: 768 passed, 1 skipped. The reference-parity test also ran in this
+  full-suite run because `RUN_REFERENCE_PARITY=1` was exported for the whole
+  command. With `torch` installed, the encoder reference test ran instead of
+  skipping. The only skip was the opt-in live diarization integration test.
+- Dedicated reference parity: 1 passed. It compared `Qwen/Qwen3-ASR-0.6B` fp16
+  output from the official PyTorch `qwen_asr` implementation with MLX
+  `generate()` on the same inputs and `max_new_tokens=64`.
+- LibriSpeech `test-clean`, 20 samples across 20 speakers: WER 0.0204 (2.04%),
+  CER 0.0041 (0.41%), mean latency 0.57 s, and RTF 0.054. Both thresholds
+  passed.
+
+The gate exercises the default serial path. It does not set `chunk_batch_size`
+above 1, so it cannot replace the batch-specific comparisons above. Result
+details and installed reference dependency versions are in
+`docs/benchmarks/2027-01-01-chunk-batching-release-gate.json`.
 
 ## Reproduce with your own audio
 

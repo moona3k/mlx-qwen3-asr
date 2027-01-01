@@ -549,11 +549,13 @@ reject `draft_model`, streaming, and microphone input.
   batch path is offline only and does not add dependencies or touch streaming,
   speculative decoding, the server, alignment, diarization, or chunking rules.
 
-**Evidence:** `docs/benchmarks/2027-01-01-chunk-batching.md` and
-`docs/benchmarks/2027-01-01-chunk-batching.json`. The real-model
-serial-versus-batch comparisons are the batch-specific parity evidence for this
-path; the release-gate reference-parity lane covers default serial
-generation and does not set `chunk_batch_size` above 1.
+**Evidence:** `docs/benchmarks/2027-01-01-chunk-batching.md`,
+`docs/benchmarks/2027-01-01-chunk-batching.json`, and
+`docs/benchmarks/2027-01-01-chunk-batching-release-gate.json`. The full release
+gate passed at `ce75cf2` with official reference parity and LibriSpeech quality,
+but its reference-parity lane covers default serial generation and does not set
+`chunk_batch_size` above 1. The real-model serial-versus-batch comparisons are
+the batch-specific parity evidence for this path.
 `tests/test_generate.py` (per-row stops and EOS sets, prompt lengths, masks,
 MRoPE positions), `tests/test_model.py::TestBatchedDecoder` (padded prefill,
 real audio placeholders with GQA, and multi-step parity),
