@@ -577,7 +577,7 @@ mlx-qwen3-asr meeting.wav --chunk-batch-size 4
   segments. In batch mode, each group emits one `chunk_started` event per row and
   then one `chunk_completed` event per row, carrying the original `chunk_index`;
   groups are ordered by chunk length.
-- On a 10-minute Chinese sample (M4, 17 GB, 1.7B 8-bit), batch size 4 matched
+- On a 10-minute Chinese sample (M4, 16 GiB, 1.7B 8-bit), batch size 4 matched
   all 32 chunk texts and all 2,797 aligned segments in normalized text and
   start/end boundaries (maximum deltas 0.000 s). It cut ASR-only time 2.19x and
   the full timestamp path 1.88x. Peak MLX memory rose from 2,857 to 3,321 MiB

@@ -14,7 +14,8 @@
   "environment": {
     "chip": "Apple M4",
     "cpu_cores": 10,
-    "unified_memory_gb": 17,
+    "unified_memory_gb": 16,
+    "unified_memory_bytes": 17179869184,
     "macos": "27.3.1",
     "python": "3.11.15",
     "mlx": "0.33.0"

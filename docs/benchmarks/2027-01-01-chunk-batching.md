@@ -15,7 +15,7 @@ before the later runs.
 
 | Item | Value |
 |---|---|
-| Machine | Apple M4, 10 cores, 17 GB unified memory |
+| Machine | Apple M4, 10 cores, 16 GiB unified memory |
 | OS | macOS 27.3.1 |
 | Python | 3.11.15 |
 | MLX | 0.33.0 |
